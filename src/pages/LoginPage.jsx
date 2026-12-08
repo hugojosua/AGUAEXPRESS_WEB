@@ -2,11 +2,18 @@ import { useState } from 'react'
 import { useNavigate, Link } from 'react-router-dom'
 import { supabase } from '../lib/supabase'
 
+// Cambia este número por el WhatsApp real de soporte/administración (formato internacional sin + ni espacios)
+const WHATSAPP_SOPORTE = '593963886928'
+
 export default function LoginPage() {
   const navigate = useNavigate()
   const [modo, setModo] = useState('login') // 'login' | 'registro'
   const [correo, setCorreo] = useState('')
+  const [nombresCompletos, setNombresCompletos] = useState('')
+  const [telefono, setTelefono] = useState('')
+  const [direccion, setDireccion] = useState('')
   const [contrasena, setContrasena] = useState('')
+  const [confirmarContrasena, setConfirmarContrasena] = useState('')
   const [mensaje, setMensaje] = useState('')
   const [errorMsg, setErrorMsg] = useState('')
   const [cargando, setCargando] = useState(false)
@@ -29,10 +36,32 @@ export default function LoginPage() {
     }
   }
 
+  function handleRecuperarPorWhatsapp() {
+    const correoLimpio = correo.trim()
+    const texto = correoLimpio
+      ? `Hola, necesito ayuda para recuperar o restablecer la contraseña de mi cuenta asociada al correo: ${correoLimpio}.`
+      : 'Hola, necesito ayuda para recuperar o restablecer la contraseña de mi cuenta en el portal.'
+    const url = `https://wa.me/${WHATSAPP_SOPORTE}?text=${encodeURIComponent(texto)}`
+    window.open(url, '_blank', 'noopener,noreferrer')
+  }
+
   async function handleSubmit(e) {
     e.preventDefault()
     setErrorMsg('')
     setMensaje('')
+
+    if (modo === 'registro') {
+      if (!nombresCompletos.trim() || !telefono.trim() || !direccion.trim()) {
+        setErrorMsg('Por favor completa tus nombres, teléfono y dirección.')
+        return
+      }
+
+      if (contrasena !== confirmarContrasena) {
+        setErrorMsg('Las contraseñas no coinciden. Verifícalas e inténtalo de nuevo.')
+        return
+      }
+    }
+
     setCargando(true)
 
     try {
@@ -44,14 +73,27 @@ export default function LoginPage() {
         if (error) throw error
         await redirigirSegunPerfil()
       } else {
-        const { error } = await supabase.auth.signUp({
+        const { data, error } = await supabase.auth.signUp({
           email: correo.trim(),
           password: contrasena,
+          options: {
+            data: {
+              nombres_completos: nombresCompletos.trim(),
+              telefono: telefono.trim(),
+              direccion: direccion.trim(),
+            },
+          },
         })
         if (error) throw error
-        setMensaje(
-          'Cuenta creada. Revisa tu correo para confirmar si está activada la verificación, o inicia sesión si ya está habilitada.'
-        )
+        setConfirmarContrasena('')
+
+        if (data?.session) {
+          await supabase.rpc('vincular_o_crear_cliente_actual')
+          await redirigirSegunPerfil()
+        } else {
+          setMensaje('Cuenta creada. Ya puedes iniciar sesión directamente con tu correo y contraseña.')
+          setModo('login')
+        }
       }
     } catch (err) {
       setErrorMsg(err.message || 'Ocurrió un error al autenticar.')
@@ -80,7 +122,11 @@ export default function LoginPage() {
         <div className="grid grid-cols-2 gap-2 bg-slate-950 p-1 rounded-xl mb-5 border border-slate-800">
           <button
             type="button"
-            onClick={() => { setModo('login'); setErrorMsg(''); setMensaje('') }}
+            onClick={() => {
+              setModo('login')
+              setErrorMsg('')
+              setMensaje('')
+            }}
             className={`py-2 text-sm rounded-lg font-medium transition ${
               modo === 'login' ? 'bg-sky-600 text-white' : 'text-slate-400 hover:text-white'
             }`}
@@ -89,7 +135,11 @@ export default function LoginPage() {
           </button>
           <button
             type="button"
-            onClick={() => { setModo('registro'); setErrorMsg(''); setMensaje('') }}
+            onClick={() => {
+              setModo('registro')
+              setErrorMsg('')
+              setMensaje('')
+            }}
             className={`py-2 text-sm rounded-lg font-medium transition ${
               modo === 'registro' ? 'bg-sky-600 text-white' : 'text-slate-400 hover:text-white'
             }`}
@@ -111,6 +161,46 @@ export default function LoginPage() {
             />
           </div>
 
+          {modo === 'registro' && (
+            <>
+              <div>
+                <label className="block text-sm text-slate-300 mb-1">Nombres completos</label>
+                <input
+                  type="text"
+                  required
+                  value={nombresCompletos}
+                  onChange={(e) => setNombresCompletos(e.target.value)}
+                  placeholder="Juan Pérez"
+                  className="w-full rounded-xl bg-slate-950 border border-slate-700 px-3.5 py-2.5 text-sm text-white focus:outline-none focus:border-sky-500"
+                />
+              </div>
+
+              <div>
+                <label className="block text-sm text-slate-300 mb-1">Teléfono</label>
+                <input
+                  type="tel"
+                  required
+                  value={telefono}
+                  onChange={(e) => setTelefono(e.target.value)}
+                  placeholder="0999999999"
+                  className="w-full rounded-xl bg-slate-950 border border-slate-700 px-3.5 py-2.5 text-sm text-white focus:outline-none focus:border-sky-500"
+                />
+              </div>
+
+              <div>
+                <label className="block text-sm text-slate-300 mb-1">Dirección de entrega</label>
+                <input
+                  type="text"
+                  required
+                  value={direccion}
+                  onChange={(e) => setDireccion(e.target.value)}
+                  placeholder="Sector, calle principal y secundaria"
+                  className="w-full rounded-xl bg-slate-950 border border-slate-700 px-3.5 py-2.5 text-sm text-white focus:outline-none focus:border-sky-500"
+                />
+              </div>
+            </>
+          )}
+
           <div>
             <label className="block text-sm text-slate-300 mb-1">Contraseña</label>
             <input
@@ -123,6 +213,33 @@ export default function LoginPage() {
               className="w-full rounded-xl bg-slate-950 border border-slate-700 px-3.5 py-2.5 text-sm text-white focus:outline-none focus:border-sky-500"
             />
           </div>
+
+          {modo === 'registro' && (
+            <div>
+              <label className="block text-sm text-slate-300 mb-1">Confirmar contraseña</label>
+              <input
+                type="password"
+                required
+                minLength={6}
+                value={confirmarContrasena}
+                onChange={(e) => setConfirmarContrasena(e.target.value)}
+                placeholder="••••••••"
+                className="w-full rounded-xl bg-slate-950 border border-slate-700 px-3.5 py-2.5 text-sm text-white focus:outline-none focus:border-sky-500"
+              />
+            </div>
+          )}
+
+          {modo === 'login' && (
+            <div className="flex justify-end">
+              <button
+                type="button"
+                onClick={handleRecuperarPorWhatsapp}
+                className="text-xs font-medium text-emerald-400 hover:text-emerald-300 underline underline-offset-4 transition"
+              >
+                ¿Olvidaste tu clave? Recuperar por WhatsApp
+              </button>
+            </div>
+          )}
 
           {errorMsg && (
             <div className="rounded-xl bg-red-950/70 border border-red-800 px-3.5 py-2.5 text-xs text-red-200">
