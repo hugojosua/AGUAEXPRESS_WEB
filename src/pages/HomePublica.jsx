@@ -204,7 +204,7 @@ export default function HomePublica() {
               to="/portal"
               className="hidden sm:inline-flex items-center rounded-full bg-cyan-300 hover:bg-cyan-100 text-slate-950 border border-sky-500 px-2 py-2 text-xs font-extrabold uppercase tracking-wide shadow-sm animate-pulse transition"
             >
-              Portal Clientes
+              Registro Clientes
             </Link>
             <Link
               to="/login"
