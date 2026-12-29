@@ -2,265 +2,207 @@ import { useState } from 'react'
 import { useNavigate, Link } from 'react-router-dom'
 import { supabase } from '../lib/supabase'
 
-// Cambia este número por el WhatsApp real de soporte/administración (formato internacional sin + ni espacios)
-const WHATSAPP_SOPORTE = '593963886928'
+const LOGO_EMPRESA = '/images/logo.png'
+// CAMBIA ESTE NÚMERO: código de país + número, sin "+", sin espacios y sin el 0 inicial
+const WHATSAPP_EMPRESA = '593999999999'
 
-export default function LoginPage() {
+export default function Login() {
   const navigate = useNavigate()
-  const [modo, setModo] = useState('login') // 'login' | 'registro'
+  const [modoAdmin, setModoAdmin] = useState(false)
   const [correo, setCorreo] = useState('')
-  const [nombresCompletos, setNombresCompletos] = useState('')
-  const [telefono, setTelefono] = useState('')
-  const [direccion, setDireccion] = useState('')
-  const [contrasena, setContrasena] = useState('')
-  const [confirmarContrasena, setConfirmarContrasena] = useState('')
-  const [mensaje, setMensaje] = useState('')
-  const [errorMsg, setErrorMsg] = useState('')
+  const [password, setPassword] = useState('')
   const [cargando, setCargando] = useState(false)
+  const [errorMsg, setErrorMsg] = useState('')
 
-  async function redirigirSegunPerfil() {
-    const { data: perfil, error } = await supabase.rpc('mi_perfil_acceso')
-    if (error) {
-      setErrorMsg('No se pudo obtener tu perfil de acceso.')
-      return
-    }
-
-    if (perfil?.tipo === 'admin' || perfil?.tipo === 'repartidor') {
-      navigate('/admin', { replace: true })
-    } else if (perfil?.tipo === 'cliente') {
-      navigate('/portal', { replace: true })
-    } else {
-      setErrorMsg(
-        'Tu cuenta inició sesión, pero aún no está vinculada a un cliente o usuario activo. Contacta al administrador.'
-      )
-    }
+  function activarModoAdmin() {
+    setErrorMsg('')
+    setCorreo('')
+    setPassword('')
+    setModoAdmin((prev) => !prev)
   }
 
-  function handleRecuperarPorWhatsapp() {
-    const correoLimpio = correo.trim()
-    const texto = correoLimpio
-      ? `Hola, necesito ayuda para recuperar o restablecer la contraseña de mi cuenta asociada al correo: ${correoLimpio}.`
-      : 'Hola, necesito ayuda para recuperar o restablecer la contraseña de mi cuenta en el portal.'
-    const url = `https://wa.me/${WHATSAPP_SOPORTE}?text=${encodeURIComponent(texto)}`
-    window.open(url, '_blank', 'noopener,noreferrer')
+  function recuperarPorWhatsapp() {
+    const mensaje = `Hola AguaExpress, olvidé mi contraseña. Mi correo registrado es: ${correo.trim() || '(escribe tu correo)'}`
+    window.open(
+      `https://wa.me/${WHATSAPP_EMPRESA}?text=${encodeURIComponent(mensaje)}`,
+      '_blank',
+      'noopener,noreferrer'
+    )
   }
 
   async function handleSubmit(e) {
     e.preventDefault()
-    setErrorMsg('')
-    setMensaje('')
-
-    if (modo === 'registro') {
-      if (!nombresCompletos.trim() || !telefono.trim() || !direccion.trim()) {
-        setErrorMsg('Por favor completa tus nombres, teléfono y dirección.')
-        return
-      }
-
-      if (contrasena !== confirmarContrasena) {
-        setErrorMsg('Las contraseñas no coinciden. Verifícalas e inténtalo de nuevo.')
-        return
-      }
-    }
-
     setCargando(true)
+    setErrorMsg('')
 
     try {
-      if (modo === 'login') {
-        const { error } = await supabase.auth.signInWithPassword({
-          email: correo.trim(),
-          password: contrasena,
-        })
-        if (error) throw error
-        await redirigirSegunPerfil()
-      } else {
-        const { data, error } = await supabase.auth.signUp({
-          email: correo.trim(),
-          password: contrasena,
-          options: {
-            data: {
-              nombres_completos: nombresCompletos.trim(),
-              telefono: telefono.trim(),
-              direccion: direccion.trim(),
-            },
-          },
-        })
-        if (error) throw error
-        setConfirmarContrasena('')
+      const correoLimpio = correo.trim().toLowerCase()
+      const { error } = await supabase.auth.signInWithPassword({
+        email: correoLimpio,
+        password,
+      })
 
-        if (data?.session) {
-          await supabase.rpc('vincular_o_crear_cliente_actual')
-          await redirigirSegunPerfil()
-        } else {
-          setMensaje('Cuenta creada. Ya puedes iniciar sesión directamente con tu correo y contraseña.')
-          setModo('login')
+      if (error) {
+        throw new Error('Correo o contraseña incorrectos en autenticación.')
+      }
+
+      const { data: perfil } = await supabase.rpc('mi_perfil_acceso')
+      let rolDetectado = String(perfil?.rol || perfil?.tipo || '').toLowerCase()
+      let estadoDetectado = String(perfil?.estado || 'activo').toLowerCase()
+
+      if (!rolDetectado) {
+        const { data: filaUsuario } = await supabase
+          .from('usuarios')
+          .select('rol, estado')
+          .ilike('correo', correoLimpio)
+          .maybeSingle()
+
+        if (filaUsuario) {
+          rolDetectado = String(filaUsuario.rol || '').toLowerCase()
+          estadoDetectado = String(filaUsuario.estado || 'activo').toLowerCase()
         }
       }
+
+      const estaActivo = estadoDetectado === 'activo' || estadoDetectado === ''
+      const esAdminORepartidor =
+        estaActivo && (rolDetectado === 'administrador' || rolDetectado === 'admin' || rolDetectado === 'repartidor')
+
+      if (modoAdmin) {
+        if (!esAdminORepartidor) {
+          await supabase.auth.signOut()
+          throw new Error('Esta cuenta no tiene permisos de administrador.')
+        }
+        navigate('/admin', { replace: true })
+        return
+      }
+
+      if (esAdminORepartidor) {
+        navigate('/admin', { replace: true })
+      } else {
+        navigate('/portal', { replace: true })
+      }
     } catch (err) {
-      setErrorMsg(err.message || 'Ocurrió un error al autenticar.')
+      setErrorMsg(err.message || 'No se pudo iniciar sesión.')
     } finally {
       setCargando(false)
     }
   }
 
   return (
-    <div className="min-h-screen bg-slate-950 text-white flex items-center justify-center p-4">
-      <div className="w-full max-w-md bg-slate-900 border border-slate-800 rounded-2xl p-6 shadow-xl">
-        <div className="flex items-center justify-between mb-6">
-          <div>
-            <p className="text-xs uppercase tracking-wider text-sky-400 font-semibold">
-              Acceso al sistema
-            </p>
-            <h1 className="text-2xl font-bold mt-1">
-              {modo === 'login' ? 'Iniciar sesión' : 'Activar / Crear cuenta'}
-            </h1>
-          </div>
-          <Link to="/" className="text-xs text-slate-400 hover:text-sky-300">
-            ← Web pública
+    <div className="min-h-screen bg-gradient-to-b from-[#e8f4fc] via-[#f3f9fd] to-white flex flex-col items-center justify-center px-4 py-10">
+      <div className="w-full max-w-md rounded-[2rem] bg-white border border-sky-100 shadow-[0_20px_50px_rgba(14,165,233,0.12)] p-7 sm:p-8">
+        <div className="flex flex-col items-center text-center mb-6">
+          <Link to="/" className="inline-flex flex-col items-center gap-2">
+            <img
+              src={LOGO_EMPRESA}
+              alt="Logo AguaExpress"
+              className="h-14 w-auto object-contain"
+            />
           </Link>
+
+          <h1 className="text-2xl font-black text-slate-900 tracking-tight mt-3">
+            {modoAdmin ? 'Panel Administrativo' : 'Bienvenido de nuevo'}
+          </h1>
+          <p className="text-xs text-slate-500 mt-1">
+            {modoAdmin
+              ? 'Ingresa tus credenciales de administración'
+              : 'Ingresa a tu portal para pedir tus botellones'}
+          </p>
         </div>
 
-        <div className="grid grid-cols-2 gap-2 bg-slate-950 p-1 rounded-xl mb-5 border border-slate-800">
-          <button
-            type="button"
-            onClick={() => {
-              setModo('login')
-              setErrorMsg('')
-              setMensaje('')
-            }}
-            className={`py-2 text-sm rounded-lg font-medium transition ${
-              modo === 'login' ? 'bg-sky-600 text-white' : 'text-slate-400 hover:text-white'
-            }`}
-          >
-            Ingresar
-          </button>
-          <button
-            type="button"
-            onClick={() => {
-              setModo('registro')
-              setErrorMsg('')
-              setMensaje('')
-            }}
-            className={`py-2 text-sm rounded-lg font-medium transition ${
-              modo === 'registro' ? 'bg-sky-600 text-white' : 'text-slate-400 hover:text-white'
-            }`}
-          >
-            Registrarse
-          </button>
-        </div>
+        {errorMsg && (
+          <div className="mb-4 rounded-2xl bg-rose-50 border border-rose-200 px-4 py-2.5 text-xs font-semibold text-rose-700">
+            {errorMsg}
+          </div>
+        )}
 
         <form onSubmit={handleSubmit} className="space-y-4">
           <div>
-            <label className="block text-sm text-slate-300 mb-1">Correo electrónico</label>
+            <label className="block text-xs font-bold text-slate-700 mb-1">
+              Correo electrónico
+            </label>
             <input
               type="email"
               required
               value={correo}
               onChange={(e) => setCorreo(e.target.value)}
-              placeholder="correo@ejemplo.com"
-              className="w-full rounded-xl bg-slate-950 border border-slate-700 px-3.5 py-2.5 text-sm text-white focus:outline-none focus:border-sky-500"
+              placeholder="tucorreo@ejemplo.com"
+              className="w-full h-11 rounded-2xl bg-slate-50 border border-slate-200 px-4 text-sm text-slate-900 focus:outline-none focus:border-sky-500 focus:bg-white"
             />
           </div>
 
-          {modo === 'registro' && (
-            <>
-              <div>
-                <label className="block text-sm text-slate-300 mb-1">Nombres completos</label>
-                <input
-                  type="text"
-                  required
-                  value={nombresCompletos}
-                  onChange={(e) => setNombresCompletos(e.target.value)}
-                  placeholder="Juan Pérez"
-                  className="w-full rounded-xl bg-slate-950 border border-slate-700 px-3.5 py-2.5 text-sm text-white focus:outline-none focus:border-sky-500"
-                />
-              </div>
-
-              <div>
-                <label className="block text-sm text-slate-300 mb-1">Teléfono</label>
-                <input
-                  type="tel"
-                  required
-                  value={telefono}
-                  onChange={(e) => setTelefono(e.target.value)}
-                  placeholder="0999999999"
-                  className="w-full rounded-xl bg-slate-950 border border-slate-700 px-3.5 py-2.5 text-sm text-white focus:outline-none focus:border-sky-500"
-                />
-              </div>
-
-              <div>
-                <label className="block text-sm text-slate-300 mb-1">Dirección de entrega</label>
-                <input
-                  type="text"
-                  required
-                  value={direccion}
-                  onChange={(e) => setDireccion(e.target.value)}
-                  placeholder="Sector, calle principal y secundaria"
-                  className="w-full rounded-xl bg-slate-950 border border-slate-700 px-3.5 py-2.5 text-sm text-white focus:outline-none focus:border-sky-500"
-                />
-              </div>
-            </>
-          )}
-
           <div>
-            <label className="block text-sm text-slate-300 mb-1">Contraseña</label>
+            <label className="block text-xs font-bold text-slate-700 mb-1">
+              Contraseña
+            </label>
             <input
               type="password"
               required
-              minLength={6}
-              value={contrasena}
-              onChange={(e) => setContrasena(e.target.value)}
-              placeholder="••••••••"
-              className="w-full rounded-xl bg-slate-950 border border-slate-700 px-3.5 py-2.5 text-sm text-white focus:outline-none focus:border-sky-500"
+              value={password}
+              onChange={(e) => setPassword(e.target.value)}
+              placeholder="••••••••••"
+              className="w-full h-11 rounded-2xl bg-slate-50 border border-slate-200 px-4 text-sm text-slate-900 focus:outline-none focus:border-sky-500 focus:bg-white"
             />
           </div>
-
-          {modo === 'registro' && (
-            <div>
-              <label className="block text-sm text-slate-300 mb-1">Confirmar contraseña</label>
-              <input
-                type="password"
-                required
-                minLength={6}
-                value={confirmarContrasena}
-                onChange={(e) => setConfirmarContrasena(e.target.value)}
-                placeholder="••••••••"
-                className="w-full rounded-xl bg-slate-950 border border-slate-700 px-3.5 py-2.5 text-sm text-white focus:outline-none focus:border-sky-500"
-              />
-            </div>
-          )}
-
-          {modo === 'login' && (
-            <div className="flex justify-end">
-              <button
-                type="button"
-                onClick={handleRecuperarPorWhatsapp}
-                className="text-xs font-medium text-emerald-400 hover:text-emerald-300 underline underline-offset-4 transition"
-              >
-                ¿Olvidaste tu clave? Recuperar por WhatsApp
-              </button>
-            </div>
-          )}
-
-          {errorMsg && (
-            <div className="rounded-xl bg-red-950/70 border border-red-800 px-3.5 py-2.5 text-xs text-red-200">
-              {errorMsg}
-            </div>
-          )}
-
-          {mensaje && (
-            <div className="rounded-xl bg-emerald-950/70 border border-emerald-800 px-3.5 py-2.5 text-xs text-emerald-200">
-              {mensaje}
-            </div>
-          )}
 
           <button
             type="submit"
             disabled={cargando}
-            className="w-full rounded-xl bg-sky-600 hover:bg-sky-500 disabled:opacity-60 py-2.5 text-sm font-semibold transition"
+            className={`w-full rounded-full py-3 text-sm font-black text-white shadow-md transition disabled:opacity-60 ${
+              modoAdmin
+                ? 'bg-slate-900 hover:bg-slate-800 shadow-slate-900/20'
+                : 'bg-gradient-to-r from-sky-500 to-sky-600 hover:from-sky-600 hover:to-sky-700 shadow-sky-500/20'
+            }`}
           >
-            {cargando ? 'Procesando...' : modo === 'login' ? 'Entrar al portal' : 'Crear cuenta'}
+            {cargando
+              ? 'Verificando...'
+              : modoAdmin
+              ? 'Entrar como Administrador'
+              : 'Iniciar sesión'}
           </button>
         </form>
+
+        {!modoAdmin && (
+          <div className="mt-4 flex flex-col items-center gap-2 text-xs">
+            <button
+              type="button"
+              onClick={recuperarPorWhatsapp}
+              className="font-semibold text-emerald-600 hover:text-emerald-700"
+            >
+              ¿Olvidaste tu contraseña? Escríbenos por WhatsApp
+            </button>
+            <Link to="/registro" className="font-bold text-sky-600 hover:text-sky-700">
+              ¿Eres nuevo? Regístrate aquí
+            </Link>
+          </div>
+        )}
+
+        <div className="mt-6 pt-4 border-t border-slate-100 flex items-center justify-between text-[11px] text-slate-400">
+          <Link to="/" className="hover:text-sky-600 transition">
+            ← Volver al inicio
+          </Link>
+
+          <button
+            type="button"
+            onClick={activarModoAdmin}
+            className="inline-flex items-center gap-1 text-[11px] font-medium text-slate-400 hover:text-slate-700 transition"
+            title="Acceso exclusivo para administración"
+          >
+            <svg
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="2"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+              className="h-3 w-3"
+            >
+              <rect x="3" y="11" width="18" height="11" rx="2" ry="2" />
+              <path d="M7 11V7a5 5 0 0 1 10 0v4" />
+            </svg>
+            <span>{modoAdmin ? 'Acceso cliente' : 'Admin'}</span>
+          </button>
+        </div>
       </div>
     </div>
   )

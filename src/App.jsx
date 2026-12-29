@@ -4,6 +4,7 @@ import HomePublica from './pages/HomePublica'
 import LoginPage from './pages/LoginPage'
 import AdminPortal from './pages/AdminPortal'
 import ClientPortal from './pages/ClientPortal'
+import RegisterPage from './pages/RegisterPage'
 
 export default function App() {
   return (
@@ -11,10 +12,11 @@ export default function App() {
       <Routes>
         <Route path="/" element={<HomePublica />} />
         <Route path="/login" element={<LoginPage />} />
+        <Route path="/registro" element={<RegisterPage />} />
         <Route
           path="/admin"
           element={
-            <ProtectedRoute allowedRoles={['admin', 'repartidor']}>
+            <ProtectedRoute allowedRoles={['admin', 'Administrador', 'administrador', 'repartidor', 'Repartidor']}>
               <AdminPortal />
             </ProtectedRoute>
           }

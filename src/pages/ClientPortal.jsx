@@ -1,12 +1,26 @@
-import { useEffect, useState, useCallback } from 'react'
+import { useEffect, useState, useCallback, useMemo } from 'react'
 import { useNavigate, Link } from 'react-router-dom'
 import { supabase } from '../lib/supabase'
+
+// Número de WhatsApp donde llegarán los pedidos (formato internacional sin + ni espacios)
+const WHATSAPP_EMPRESA = '593963886928'
+const LOGO_EMPRESA = '/images/logo.png'
+
+const PREMIOS_RULETA = [
+  { id: 1, etiqueta: '1 Botellón GRATIS', detalle: '1 recarga de botellón gratis en tu próximo pedido', color: '#0284c7' },
+  { id: 2, etiqueta: '50% en 2da recarga', detalle: '50% de descuento en tu segundo botellón', color: '#0ea5e9' },
+  { id: 3, etiqueta: 'Llave de repuesto', detalle: '1 llave de repuesto gratis para tu botellón', color: '#0369a1' },
+  { id: 4, etiqueta: '$1.00 de descuento', detalle: '$1.00 de descuento directo en tu pedido', color: '#38bdf8' },
+  { id: 5, etiqueta: '2 Botellones GRATIS', detalle: '2 recargas gratis en tu próxima entrega', color: '#0c4a6e' },
+  { id: 6, etiqueta: 'Entrega Express VIP', detalle: 'Prioridad máxima de entrega sin recargo', color: '#06b6d4' },
+]
 
 export default function ClientPortal() {
   const navigate = useNavigate()
   const [cargando, setCargando] = useState(true)
   const [errorMsg, setErrorMsg] = useState('')
-  const [pestana, setPestana] = useState('entregas') // 'entregas' | 'botellones' | 'pagos' | 'promos'
+  const [vistaActiva, setVistaActiva] = useState('inicio') // 'inicio' | 'pedidos' | 'ruleta' | 'cuenta'
+  const [subHistorial, setSubHistorial] = useState('entregas') // 'entregas' | 'botellones' | 'pagos' | 'promos'
 
   const [cliente, setCliente] = useState(null)
   const [fidelidad, setFidelidad] = useState({
@@ -19,11 +33,17 @@ export default function ClientPortal() {
   const [notificaciones, setNotificaciones] = useState([])
   const [promociones, setPromociones] = useState([])
 
-  // Formulario de nueva solicitud de entrega
+  // Formulario / selector de pedido rápido
   const [botellonesSolicitados, setBotellonesSolicitados] = useState(1)
   const [observaciones, setObservaciones] = useState('')
   const [solicitando, setSolicitando] = useState(false)
   const [feedbackSolicitud, setFeedbackSolicitud] = useState('')
+
+  // Estado de la Ruleta de Promociones (1 giro por cada 10 recargas)
+  const [girosUsados, setGirosUsados] = useState(0)
+  const [rotacionRuleta, setRotacionRuleta] = useState(0)
+  const [girando, setGirando] = useState(false)
+  const [premioGanado, setPremioGanado] = useState(null)
 
   const cargarPortalCliente = useCallback(async () => {
     setCargando(true)
@@ -47,6 +67,21 @@ export default function ClientPortal() {
       }
 
       setCliente(cli)
+
+      // Cargar giros usados y último premio guardado para este cliente
+      const claveGiros = `aguaexpress_giros_usados_${cli.id}`
+      const clavePremio = `aguaexpress_ultimo_premio_${cli.id}`
+      const usadosGuardados = Number(localStorage.getItem(claveGiros) || 0)
+      setGirosUsados(usadosGuardados)
+
+      const premioGuardado = localStorage.getItem(clavePremio)
+      if (premioGuardado) {
+        try {
+          setPremioGanado(JSON.parse(premioGuardado))
+        } catch {
+          // Ignorar si no es JSON válido
+        }
+      }
 
       const [
         { data: fidData },
@@ -99,26 +134,102 @@ export default function ClientPortal() {
     cargarPortalCliente()
   }, [cargarPortalCliente])
 
+  // Cálculo de recargas acumuladas y giros disponibles (1 giro cada 10 recargas)
+  const estadisticasRuleta = useMemo(() => {
+    const totalRecargas = entregas.reduce((acc, item) => {
+      const estado = String(item.estado_entrega || '').toLowerCase()
+      if (estado === 'cancelada' || estado === 'anulada') return acc
+      return acc + Number(item.botellones_entregados || 0)
+    }, 0)
+
+    const girosGanados = Math.floor(totalRecargas / 10)
+    const girosDisponibles = Math.max(0, girosGanados - girosUsados)
+    const progresoActual = totalRecargas % 10
+    const faltanParaGiro = 10 - progresoActual
+
+    return {
+      totalRecargas,
+      girosGanados,
+      girosDisponibles,
+      progresoActual,
+      faltanParaGiro,
+    }
+  }, [entregas, girosUsados])
+
+  function handleGirarRuleta() {
+    if (girando || estadisticasRuleta.girosDisponibles <= 0 || !cliente) return
+
+    setGirando(true)
+    const indiceGanador = Math.floor(Math.random() * PREMIOS_RULETA.length)
+    const gradosPorSegmento = 360 / PREMIOS_RULETA.length
+    const anguloObjetivo = 360 - (indiceGanador * gradosPorSegmento + gradosPorSegmento / 2)
+    const vueltasExtra = 360 * 6
+    const nuevaRotacion = rotacionRuleta + vueltasExtra + ((anguloObjetivo - (rotacionRuleta % 360) + 360) % 360)
+
+    setRotacionRuleta(nuevaRotacion)
+
+    setTimeout(() => {
+      const premio = PREMIOS_RULETA[indiceGanador]
+      const nuevosUsados = girosUsados + 1
+      setGirosUsados(nuevosUsados)
+      setPremioGanado(premio)
+      setGirando(false)
+
+      localStorage.setItem(`aguaexpress_giros_usados_${cliente.id}`, String(nuevosUsados))
+      localStorage.setItem(`aguaexpress_ultimo_premio_${cliente.id}`, JSON.stringify(premio))
+    }, 4200)
+  }
+
+  function construirUrlWhatsappPedido(cantidad, obs, incluirPremio = false) {
+    const lineas = [
+      '💧 *NUEVO PEDIDO - AGUAEXPRESS*',
+      `👤 *Cliente:* ${cliente?.nombres_completos || 'Cliente registrado'}`,
+      cliente?.numero_telefonico ? `📱 *Teléfono:* ${cliente.numero_telefonico}` : null,
+      cliente?.direccion ? `📍 *Dirección:* ${cliente.direccion}` : null,
+      cliente?.referencia ? `🗺️ *Referencia:* ${cliente.referencia}` : null,
+      `🧴 *Cantidad:* ${cantidad} botellón(es)`,
+      obs ? `📝 *Observaciones:* ${obs}` : null,
+      incluirPremio && premioGanado ? `🎁 *Premio Ruleta:* ${premioGanado.etiqueta} (${premioGanado.detalle})` : null,
+      fidelidad.proxima_es_gratis ? '⭐ *Nota:* ¡Aplica 6.ª entrega GRATIS del mes!' : null,
+    ].filter(Boolean)
+
+    return `https://wa.me/${WHATSAPP_EMPRESA}?text=${encodeURIComponent(lineas.join('\n'))}`
+  }
+
   async function handleSolicitarEntrega(e) {
-    e.preventDefault()
+    if (e) e.preventDefault()
+    if (!cliente) return
+
     setSolicitando(true)
     setFeedbackSolicitud('')
     setErrorMsg('')
 
+    const cantidad = Math.max(1, Number(botellonesSolicitados) || 1)
+    const obsTexto = observaciones.trim()
+    const urlWhatsapp = construirUrlWhatsappPedido(cantidad, obsTexto, Boolean(premioGanado))
+
+    window.open(urlWhatsapp, '_blank', 'noopener,noreferrer')
+
     try {
-      const { error } = await supabase.rpc('solicitar_entrega_cliente', {
-        p_botellones: Number(botellonesSolicitados) || 1,
-        p_observaciones: observaciones.trim() || null,
-      })
+      await supabase.from('solicitudes_publicas').insert([
+        {
+          tipo_solicitud: 'pedido',
+          nombres_completos: cliente.nombres_completos,
+          numero_telefonico: cliente.numero_telefonico,
+          correo: cliente.correo || null,
+          direccion: cliente.direccion,
+          referencia: cliente.referencia || null,
+          detalle_pedido: `${cantidad} botellón(es)${obsTexto ? ` - ${obsTexto}` : ''}${
+            premioGanado ? ` [Premio Ruleta: ${premioGanado.etiqueta}]` : ''
+          }`,
+          estado: 'pendiente',
+        },
+      ])
 
-      if (error) throw error
-
-      setFeedbackSolicitud('¡Solicitud de entrega registrada! Quedará en estado solicitada hasta ser asignada.')
-      setBotellonesSolicitados(1)
+      setFeedbackSolicitud('¡Listo! Se abrió WhatsApp con los detalles de tu pedido para enviarlo directo.')
       setObservaciones('')
-      await cargarPortalCliente()
-    } catch (err) {
-      setErrorMsg(err.message || 'No se pudo enviar la solicitud de entrega.')
+    } catch {
+      setFeedbackSolicitud('Se abrió WhatsApp con tu pedido. Presiona enviar en el chat para confirmar.')
     } finally {
       setSolicitando(false)
     }
@@ -131,349 +242,734 @@ export default function ClientPortal() {
 
   if (cargando) {
     return (
-      <div className="min-h-screen bg-slate-950 text-white flex items-center justify-center">
-        <p className="text-sky-300 text-sm">Cargando tu portal de cliente...</p>
+      <div className="min-h-screen bg-gradient-to-b from-sky-100 via-sky-50 to-white flex flex-col items-center justify-center p-6">
+        <div className="h-14 w-14 rounded-full bg-sky-500/20 flex items-center justify-center animate-bounce mb-3">
+          <div className="h-7 w-7 rounded-full bg-sky-500" />
+        </div>
+        <p className="text-sky-900 font-bold text-sm">Preparando tu portal de agua...</p>
       </div>
     )
   }
 
-  return (
-    <div className="min-h-screen bg-slate-950 text-slate-100">
-      {/* Encabezado */}
-      <header className="bg-slate-900 border-b border-slate-800">
-        <div className="max-w-6xl mx-auto px-4 py-4 flex flex-wrap items-center justify-between gap-3">
-          <div>
-            <p className="text-xs uppercase tracking-wider text-sky-400 font-semibold">
-              Portal de clientes
-            </p>
-            <h1 className="text-xl font-bold text-white">
-              {cliente ? cliente.nombres_completos : 'Mi cuenta'}
-            </h1>
-            {cliente?.direccion && (
-              <p className="text-xs text-slate-400 mt-0.5">{cliente.direccion}</p>
-            )}
-          </div>
+  const primerNombre = cliente?.nombres_completos?.split(' ')[0] || 'Cliente'
 
-          <div className="flex items-center gap-2.5">
-            <Link
-              to="/"
-              className="rounded-xl bg-slate-800 hover:bg-slate-700 px-3.5 py-2 text-xs font-medium text-slate-200 transition"
-            >
-              Web pública
-            </Link>
+  return (
+    <div className="min-h-screen bg-gradient-to-b from-[#e8f4fc] via-[#f3f9fd] to-white text-slate-800 pb-28">
+      {/* Encabezado limpio estilo App con logo de la empresa */}
+      <header className="sticky top-0 z-40 bg-[#e8f4fc]/90 backdrop-blur-md border-b border-sky-200/60">
+        <div className="max-w-5xl mx-auto px-4 sm:px-6 h-16 flex items-center justify-between gap-3">
+          <Link to="/" className="flex items-center gap-2.5">
+            {LOGO_EMPRESA ? (
+              <img
+                src={LOGO_EMPRESA}
+                alt="Logo AguaExpress"
+                className="h-20 w-auto max-w-[140px] object-contain"
+              />
+            ) : (
+              <span className="h-9 w-9 rounded-2xl bg-sky-500 text-white flex items-center justify-center font-black shadow-sm">
+                💧
+              </span>
+            )}
+            <span className="font-black text-sky-700 tracking-tight text-lg">AguaExpress</span>
+          </Link>
+
+          <div className="flex items-center gap-2">
+            
             <button
               type="button"
               onClick={handleCerrarSesion}
-              className="rounded-xl bg-red-950 hover:bg-red-900 border border-red-800 px-3.5 py-2 text-xs font-semibold text-red-200 transition"
+              className="rounded-full bg-rose-500 hover:bg-rose-600 text-white border border-rose-200 px-3.5 py-1.5 text-xs font-bold transition"
             >
-              Cerrar sesión
+              Salir
             </button>
           </div>
         </div>
       </header>
 
-      <main className="max-w-6xl mx-auto px-4 py-8 space-y-8">
+      <main className="max-w-5xl mx-auto px-4 sm:px-6 pt-6 space-y-7">
         {errorMsg && (
-          <div className="rounded-xl bg-red-950/70 border border-red-800 px-4 py-3 text-sm text-red-200">
+          <div className="rounded-2xl bg-rose-50 border border-rose-200 px-4 py-3 text-xs font-medium text-rose-700">
             {errorMsg}
           </div>
         )}
 
-        {/* Tarjetas de resumen y fidelización (6ta gratis por mes) */}
-        <section className="grid sm:grid-cols-2 lg:grid-cols-3 gap-4">
-          <div className="bg-slate-900 border border-slate-800 rounded-2xl p-5">
-            <p className="text-xs text-slate-400 uppercase font-semibold">Saldo de envases / botellones</p>
-            <p className="text-3xl font-extrabold text-sky-400 mt-2">
-              {cliente?.saldo_envases ?? 0}
-            </p>
-            <p className="text-xs text-slate-400 mt-1">Envases en tu poder pendientes de devolución</p>
-          </div>
-
-          <div className="bg-slate-900 border border-slate-800 rounded-2xl p-5">
-            <p className="text-xs text-slate-400 uppercase font-semibold">Valores pendientes</p>
-            <p className="text-3xl font-extrabold text-amber-400 mt-2">
-              ${Number(cliente?.deuda_total || 0).toFixed(2)}
-            </p>
-            <p className="text-xs text-slate-400 mt-1">Saldo pendiente por cancelar</p>
-          </div>
-
-          <div className="bg-gradient-to-br from-sky-950 to-slate-900 border border-sky-800/70 rounded-2xl p-5 sm:col-span-2 lg:col-span-1">
-            <div className="flex items-center justify-between">
-              <p className="text-xs text-sky-300 uppercase font-semibold">
-                Tarjeta de fidelización (Mensual)
-              </p>
-              <span className="text-xs font-bold bg-sky-600/30 text-sky-200 px-2.5 py-0.5 rounded-full">
-                {fidelidad.entregas_mes_actual || 0} / 6
-              </span>
-            </div>
-            <p className="text-lg font-bold text-white mt-2">
-              {fidelidad.proxima_es_gratis
-                ? '¡Tu próxima entrega este mes es GRATIS!'
-                : `Te faltan ${fidelidad.faltan_para_gratis ?? 6} entrega(s) este mes para la 6.ª gratis`}
-            </p>
-            <div className="mt-3 grid grid-cols-6 gap-1.5">
-              {[1, 2, 3, 4, 5, 6].map((paso) => {
-                const completado = paso <= (fidelidad.entregas_mes_actual || 0)
-                return (
-                  <div
-                    key={paso}
-                    className={`h-7 rounded-lg flex items-center justify-center text-xs font-bold border ${
-                      paso === 6
-                        ? completado
-                          ? 'bg-emerald-600 border-emerald-400 text-white'
-                          : 'bg-slate-950/70 border-amber-500/50 text-amber-300'
-                        : completado
-                        ? 'bg-sky-600 border-sky-400 text-white'
-                        : 'bg-slate-950/70 border-slate-800 text-slate-500'
-                    }`}
-                  >
-                    {paso === 6 ? 'GRATIS' : paso}
-                  </div>
-                )
-              })}
-            </div>
-          </div>
-        </section>
-
-        {/* Solicitar nueva entrega + Notificaciones */}
-        <section className="grid lg:grid-cols-3 gap-6">
-          <div className="lg:col-span-2 bg-slate-900 border border-slate-800 rounded-2xl p-6">
-            <h2 className="text-lg font-bold text-white">Solicitar nueva entrega</h2>
-            <p className="text-xs text-slate-400 mt-1 mb-4">
-              Envía tu solicitud directamente a reparto.
-            </p>
-
-            <form onSubmit={handleSolicitarEntrega} className="space-y-4">
-              <div className="grid sm:grid-cols-3 gap-4">
-                <div>
-                  <label className="block text-xs text-slate-300 mb-1">Cantidad de botellones</label>
-                  <input
-                    type="number"
-                    min={1}
-                    max={50}
-                    required
-                    value={botellonesSolicitados}
-                    onChange={(e) => setBotellonesSolicitados(e.target.value)}
-                    className="w-full rounded-xl bg-slate-950 border border-slate-700 px-3.5 py-2 text-sm text-white"
-                  />
-                </div>
-                <div className="sm:col-span-2">
-                  <label className="block text-xs text-slate-300 mb-1">Observaciones / horario</label>
-                  <input
-                    type="text"
-                    value={observaciones}
-                    onChange={(e) => setObservaciones(e.target.value)}
-                    placeholder="Ej. Entregar por la mañana, tengo 2 envases vacíos"
-                    className="w-full rounded-xl bg-slate-950 border border-slate-700 px-3.5 py-2 text-sm text-white"
-                  />
-                </div>
-              </div>
-
-              {feedbackSolicitud && (
-                <div className="rounded-xl bg-emerald-950/70 border border-emerald-800 px-3.5 py-2.5 text-xs text-emerald-200">
-                  {feedbackSolicitud}
-                </div>
-              )}
-
-              <button
-                type="submit"
-                disabled={solicitando}
-                className="rounded-xl bg-sky-600 hover:bg-sky-500 disabled:opacity-60 px-5 py-2.5 text-sm font-semibold text-white transition"
-              >
-                {solicitando ? 'Solicitando...' : 'Solicitar entrega'}
-              </button>
-            </form>
-          </div>
-
-          <div className="bg-slate-900 border border-slate-800 rounded-2xl p-6">
-            <h2 className="text-lg font-bold text-white mb-3">Notificaciones</h2>
-            {notificaciones.length === 0 ? (
-              <p className="text-xs text-slate-400">No tienes notificaciones registradas.</p>
-            ) : (
-              <ul className="space-y-2.5 max-h-56 overflow-y-auto pr-1">
-                {notificaciones.map((n) => (
-                  <li key={n.id} className="bg-slate-950 border border-slate-800 rounded-xl p-3 text-xs">
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="font-semibold text-sky-300">{n.tipo_mensaje || 'Aviso'}</span>
-                      <span className="text-slate-400">{n.estado_envio || ''}</span>
-                    </div>
-                    {n.fecha_programada && (
-                      <p className="text-slate-500 mt-1">Programada: {String(n.fecha_programada).slice(0, 16)}</p>
-                    )}
-                  </li>
-                ))}
-              </ul>
-            )}
-          </div>
-        </section>
-
-        {/* Pestañas de Historial */}
-        <section className="bg-slate-900 border border-slate-800 rounded-2xl p-6">
-          <div className="flex flex-wrap gap-2 border-b border-slate-800 pb-4 mb-5">
-            {[
-              { id: 'entregas', label: 'Pedidos y compras' },
-              { id: 'botellones', label: 'Historial de botellones' },
-              { id: 'pagos', label: 'Historial de pagos' },
-              { id: 'promos', label: 'Promociones' },
-            ].map((tab) => (
-              <button
-                key={tab.id}
-                type="button"
-                onClick={() => setPestana(tab.id)}
-                className={`px-4 py-2 rounded-xl text-xs font-semibold transition ${
-                  pestana === tab.id
-                    ? 'bg-sky-600 text-white'
-                    : 'bg-slate-950 text-slate-400 hover:text-white border border-slate-800'
-                }`}
-              >
-                {tab.label}
-              </button>
-            ))}
-          </div>
-
-          {pestana === 'entregas' && (
-            <div className="overflow-x-auto">
-              <table className="w-full text-left text-sm">
-                <thead className="text-xs uppercase text-slate-400 border-b border-slate-800">
-                  <tr>
-                    <th className="py-2.5 pr-4">Fecha</th>
-                    <th className="py-2.5 pr-4">Estado</th>
-                    <th className="py-2.5 pr-4">Botellones</th>
-                    <th className="py-2.5 pr-4">Monto</th>
-                    <th className="py-2.5">Fidelización</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-800/70">
-                  {entregas.length === 0 ? (
-                    <tr>
-                      <td colSpan={5} className="py-6 text-center text-slate-400 text-xs">
-                        Aún no tienes entregas o pedidos registrados.
-                      </td>
-                    </tr>
-                  ) : (
-                    entregas.map((e) => (
-                      <tr key={e.id}>
-                        <td className="py-3 pr-4 text-xs text-slate-300">
-                          {e.fecha_visita ? String(e.fecha_visita).slice(0, 10) : '-'}
-                        </td>
-                        <td className="py-3 pr-4">
-                          <span className="px-2.5 py-0.5 rounded-full text-xs font-medium bg-slate-800 text-sky-300">
-                            {e.estado_entrega || 'registrada'}
-                          </span>
-                        </td>
-                        <td className="py-3 pr-4 font-semibold">{e.botellones_entregados ?? 0}</td>
-                        <td className="py-3 pr-4 text-emerald-400 font-semibold">
-                          ${Number(e.monto_total || 0).toFixed(2)}
-                        </td>
-                        <td className="py-3 text-xs">
-                          {e.es_fidelizacion_gratis ? (
-                            <span className="text-emerald-400 font-bold">6.ª gratis aplicada</span>
-                          ) : (
-                            <span className="text-slate-500">Normal</span>
-                          )}
-                        </td>
-                      </tr>
-                    ))
-                  )}
-                </tbody>
-              </table>
-            </div>
-          )}
-
-          {pestana === 'botellones' && (
-            <div className="overflow-x-auto">
-              <table className="w-full text-left text-sm">
-                <thead className="text-xs uppercase text-slate-400 border-b border-slate-800">
-                  <tr>
-                    <th className="py-2.5 pr-4">Fecha</th>
-                    <th className="py-2.5 pr-4">Entregados</th>
-                    <th className="py-2.5 pr-4">Envases devueltos</th>
-                    <th className="py-2.5">Diferencia</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-800/70">
-                  {entregas.length === 0 ? (
-                    <tr>
-                      <td colSpan={4} className="py-6 text-center text-slate-400 text-xs">
-                        Sin movimientos de botellones todavía.
-                      </td>
-                    </tr>
-                  ) : (
-                    entregas.map((e) => {
-                      const diff = (e.botellones_entregados || 0) - (e.envases_devueltos || 0)
-                      return (
-                        <tr key={e.id}>
-                          <td className="py-3 pr-4 text-xs text-slate-300">
-                            {e.fecha_visita ? String(e.fecha_visita).slice(0, 10) : '-'}
-                          </td>
-                          <td className="py-3 pr-4 text-sky-300 font-semibold">+{e.botellones_entregados || 0}</td>
-                          <td className="py-3 pr-4 text-amber-300 font-semibold">-{e.envases_devueltos || 0}</td>
-                          <td className="py-3 text-xs font-bold">{diff >= 0 ? `+${diff}` : diff}</td>
-                        </tr>
-                      )
-                    })
-                  )}
-                </tbody>
-              </table>
-            </div>
-          )}
-
-          {pestana === 'pagos' && (
-            <div className="overflow-x-auto">
-              <table className="w-full text-left text-sm">
-                <thead className="text-xs uppercase text-slate-400 border-b border-slate-800">
-                  <tr>
-                    <th className="py-2.5 pr-4">Fecha</th>
-                    <th className="py-2.5 pr-4">Monto</th>
-                    <th className="py-2.5 pr-4">Método</th>
-                    <th className="py-2.5">Estado</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-800/70">
-                  {pagos.length === 0 ? (
-                    <tr>
-                      <td colSpan={4} className="py-6 text-center text-slate-400 text-xs">
-                        No hay pagos registrados aún.
-                      </td>
-                    </tr>
-                  ) : (
-                    pagos.map((p) => (
-                      <tr key={p.id}>
-                        <td className="py-3 pr-4 text-xs text-slate-300">
-                          {p.fecha_pago ? String(p.fecha_pago).slice(0, 10) : '-'}
-                        </td>
-                        <td className="py-3 pr-4 text-emerald-400 font-bold">
-                          ${Number(p.monto_pagado || 0).toFixed(2)}
-                        </td>
-                        <td className="py-3 pr-4 text-xs">{p.metodo_pago || '-'}</td>
-                        <td className="py-3 text-xs text-sky-300">{p.estado_pago || '-'}</td>
-                      </tr>
-                    ))
-                  )}
-                </tbody>
-              </table>
-            </div>
-          )}
-
-          {pestana === 'promos' && (
-            <div className="grid sm:grid-cols-2 gap-4">
-              <div className="bg-slate-950 border border-sky-800/60 rounded-xl p-4">
-                <p className="text-xs text-sky-400 font-bold uppercase">Fidelización activa</p>
-                <h3 className="text-base font-bold text-white mt-1">6.ª entrega gratis por mes</h3>
-                <p className="text-xs text-slate-300 mt-1">
-                  Completa 6 entregas en el mes calendario y la sexta se registra sin costo.
+        {/* ==================== VISTA: INICIO ==================== */}
+        {vistaActiva === 'inicio' && (
+          <>
+            {/* Saludo + Ubicación */}
+            <section className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+              <div>
+                <p className="inline-flex items-center gap-1.5 text-xs font-bold text-sky-600">
+                  <span>📍</span>
+                  <span>{cliente?.direccion || 'Dirección registrada'}</span>
+                </p>
+                <h1 className="text-3xl sm:text-4xl font-black text-slate-900 tracking-tight mt-1">
+                  Hola, {primerNombre}
+                </h1>
+                <p className="text-sm text-slate-500 mt-0.5">
+                  Pide tus botellones en un toque y recibe directo en casa.
                 </p>
               </div>
-              {promociones.map((pr) => (
-                <div key={pr.id} className="bg-slate-950 border border-slate-800 rounded-xl p-4">
-                  <h3 className="text-base font-bold text-white">{pr.titulo}</h3>
-                  <p className="text-xs text-slate-300 mt-1">{pr.descripcion}</p>
+
+              {/* Saldo pendiente */}
+              <div className="rounded-2xl bg-white/90 border border-sky-100 px-4 py-2.5 shadow-sm">
+                <p className="text-[11px] font-bold uppercase text-slate-400">Pendiente Pago</p>
+                <p className="text-lg font-black text-red-500">
+                  ${Number(cliente?.deuda_total || 0).toFixed(2)}
+                </p>
+              </div>
+            </section>
+
+            {/* Botón central estilo gota + Selector rápido de pedido por WhatsApp */}
+            <section className="grid lg:grid-cols-12 gap-6 items-center">
+              <div className="lg:col-span-5 flex flex-col items-center justify-center py-4">
+                <button
+                  type="button"
+                  onClick={() => handleSolicitarEntrega()}
+                  disabled={solicitando}
+                  className="group relative h-52 w-52 rounded-full bg-gradient-to-b from-white to-sky-100 shadow-[0_20px_50px_rgba(14,165,233,0.22)] border border-white flex flex-col items-center justify-center transition-transform duration-300 hover:scale-105 active:scale-95"
+                >
+                  <div className="h-24 w-24 rounded-full bg-sky-50 flex items-center justify-center mb-2 transition-transform duration-300 group-hover:-translate-y-1">
+                    <svg
+                      viewBox="0 0 64 64"
+                      className="h-14 w-14 text-sky-500 fill-current drop-shadow-sm"
+                    >
+                      <path d="M32 6C32 6 14 26.5 14 40a18 18 0 0 0 36 0C50 26.5 32 6 32 6z" />
+                    </svg>
+                  </div>
+                  <span className="text-base font-black text-sky-600 tracking-tight">
+                    Pedir Ahora
+                  </span>
+                  <span className="text-[11px] font-semibold text-slate-400 mt-0.5">
+                    {botellonesSolicitados} botellón(es) · WhatsApp
+                  </span>
+                </button>
+              </div>
+
+              {/* Formulario rápido de pedido directo a WhatsApp */}
+              <div className="lg:col-span-7 rounded-[2rem] bg-cyan-100 border border-sky-100 p-6 shadow-sm">
+                <div className="flex items-center justify-between mb-4">
+                  <div>
+                    <h2 className="text-lg font-black text-slate-900">Personalizar pedido rápido</h2>
+                    <p className="text-xs text-slate-500">
+                      Tu mensaje llegará directo a nuestro WhatsApp de entregas
+                    </p>
+                  </div>
+                  <span className="rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200 px-3 py-1 text-[11px] font-extrabold">
+                    WhatsApp 
+                  </span>
                 </div>
+
+                <form onSubmit={handleSolicitarEntrega} className="space-y-4">
+                  <div className="flex flex-wrap items-center justify-between gap-4 rounded-2xl bg-sky-50/70 border border-sky-100 p-3.5">
+                    <span className="text-sm font-bold text-slate-700">Cantidad de botellones</span>
+                    <div className="flex items-center gap-3 bg-white rounded-full px-2 py-1 border border-sky-200 shadow-xs">
+                      <button
+                        type="button"
+                        onClick={() => setBotellonesSolicitados((prev) => Math.max(1, Number(prev) - 1))}
+                        className="h-8 w-8 rounded-full bg-sky-100 hover:bg-sky-200 text-sky-800 font-black text-base transition"
+                      >
+                        -
+                      </button>
+                      <span className="w-8 text-center font-black text-slate-900 text-base">
+                        {botellonesSolicitados}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => setBotellonesSolicitados((prev) => Math.min(50, Number(prev) + 1))}
+                        className="h-8 w-8 rounded-full bg-sky-500 hover:bg-sky-600 text-white font-black text-base transition"
+                      >
+                        +
+                      </button>
+                    </div>
+                  </div>
+
+                  <div>
+                    <label className="block text-xs font-bold text-slate-600 mb-1">
+                      Horario o indicaciones para el repartidor
+                    </label>
+                    <input
+                      type="text"
+                      value={observaciones}
+                      onChange={(e) => setObservaciones(e.target.value)}
+                      placeholder="Ej. Entregar hoy en la tarde, tengo envases para cambio"
+                      className="w-full h-11 rounded-2xl bg-slate-50 border border-slate-200 px-4 text-sm text-slate-900 focus:outline-none focus:border-sky-500 focus:bg-white"
+                    />
+                  </div>
+
+                  {premioGanado && (
+                    <div className="rounded-2xl bg-amber-50 border border-amber-200 px-4 py-2.5 flex items-center justify-between gap-2 text-xs">
+                      <span className="text-amber-900 font-semibold">
+                        🎁 Premio activo: <strong>{premioGanado.etiqueta}</strong> (se incluirá en tu pedido)
+                      </span>
+                    </div>
+                  )}
+
+                  {feedbackSolicitud && (
+                    <div className="rounded-2xl bg-emerald-50 border border-emerald-200 px-4 py-2.5 text-xs font-semibold text-emerald-800">
+                      {feedbackSolicitud}
+                    </div>
+                  )}
+
+                
+                </form>
+              </div>
+            </section>
+
+            {/* Tarjeta de Fidelización + Acceso directo a Ruleta */}
+            <section className="grid md:grid-cols-12 gap-6">
+              <div className="md:col-span-7 rounded-[2rem] bg-gradient-to-br from-sky-600 via-sky-500 to-cyan-500 text-white p-6 shadow-md">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs font-extrabold uppercase tracking-wider text-sky-100">
+                    Tarjeta de Fidelización Mensual
+                  </span>
+                  <span className="rounded-full bg-white/20 backdrop-blur-xs px-3 py-1 text-xs font-black">
+                    {fidelidad.entregas_mes_actual || 0} / 6
+                  </span>
+                </div>
+
+                <h3 className="text-xl sm:text-2xl font-black mt-2">
+                  {fidelidad.proxima_es_gratis
+                    ? '¡Felicidades! Tu próxima entrega es GRATIS'
+                    : `Te faltan ${fidelidad.faltan_para_gratis ?? 6} entrega(s) para tu 6.ª gratis`}
+                </h3>
+
+                <div className="mt-5 grid grid-cols-6 gap-2">
+                  {[1, 2, 3, 4, 5, 6].map((paso) => {
+                    const completado = paso <= (fidelidad.entregas_mes_actual || 0)
+                    return (
+                      <div
+                        key={paso}
+                        className={`h-12 rounded-2xl flex flex-col items-center justify-center text-xs font-black border transition ${
+                          paso === 6
+                            ? completado
+                              ? 'bg-emerald-400 border-white text-slate-950 shadow-sm'
+                              : 'bg-sky-900/35 border-amber-300 text-amber-200'
+                            : completado
+                            ? 'bg-white text-sky-700 border-white shadow-xs'
+                            : 'bg-sky-900/25 border-white/25 text-sky-100'
+                        }`}
+                      >
+                        <span>{paso === 6 ? '🎁' : '💧'}</span>
+                        <span className="text-[10px] mt-0.5">{paso === 6 ? 'GRATIS' : `#${paso}`}</span>
+                      </div>
+                    )
+                  })}
+                </div>
+              </div>
+
+              <div className="md:col-span-5 rounded-[2rem] bg-white border border-sky-100 p-6 shadow-sm flex flex-col justify-between">
+                <div>
+                  <div className="flex items-center justify-between">
+                    <span className="text-xs font-extrabold uppercase tracking-wider text-sky-600">
+                      Ruleta de Premios
+                    </span>
+                    <span className="rounded-full bg-amber-100 text-amber-800 px-3 py-0.5 text-xs font-black">
+                      {estadisticasRuleta.girosDisponibles} giro(s)
+                    </span>
+                  </div>
+                  <h3 className="text-xl font-black text-slate-900 mt-2">
+                    1 giro por cada 10 recargas
+                  </h3>
+                  <p className="text-xs text-slate-500 mt-1">
+                    Llevas <strong>{estadisticasRuleta.totalRecargas}</strong> recarga(s) acumuladas.
+                    {estadisticasRuleta.girosDisponibles > 0
+                      ? ' ¡Ya tienes un giro disponible!'
+                      : ` Te faltan ${estadisticasRuleta.faltanParaGiro} recarga(s) para el siguiente giro.`}
+                  </p>
+                </div>
+
+                <div className="mt-5">
+                  <div className="w-full h-2.5 rounded-full bg-sky-100 overflow-hidden mb-3">
+                    <div
+                      className="h-full bg-sky-500 rounded-full transition-all duration-500"
+                      style={{ width: `${(estadisticasRuleta.progresoActual / 10) * 100}%` }}
+                    />
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setVistaActiva('ruleta')}
+                    className="w-full rounded-full bg-amber-400 hover:bg-amber-300 text-slate-950 py-2.5 text-xs font-black uppercase tracking-wide shadow-xs transition"
+                  >
+                    {estadisticasRuleta.girosDisponibles > 0 ? '¡Girar Ruleta Ahora!' : 'Ver Ruleta de Premios'}
+                  </button>
+                </div>
+              </div>
+            </section>
+          </>
+        )}
+
+        {/* ==================== VISTA: RULETA DE PROMOCIONES ==================== */}
+        {vistaActiva === 'ruleta' && (
+          <section className="rounded-[2.25rem] bg-white border border-sky-100 p-6 sm:p-8 shadow-sm">
+            <div className="text-center max-w-xl mx-auto">
+              <span className="rounded-full bg-sky-100 text-sky-700 px-4 py-1 text-xs font-extrabold uppercase tracking-wider">
+                Programa de Recompensas
+              </span>
+              <h2 className="text-2xl sm:text-3xl font-black text-slate-900 mt-2">
+                Ruleta de Promociones
+              </h2>
+              <p className="text-sm text-slate-500 mt-1">
+                Por cada <strong>10 recargas</strong> acumulas <strong>1 giro gratis</strong> para ganar
+                botellones, accesorios o descuentos.
+              </p>
+            </div>
+
+            <div className="mt-8 grid lg:grid-cols-12 gap-8 items-center">
+              <div className="lg:col-span-6 flex flex-col items-center justify-center">
+                <div className="relative h-72 w-72 sm:h-80 sm:w-80">
+                  <div className="absolute -top-3 left-1/2 -translate-x-1/2 z-20 w-0 h-0 border-l-[14px] border-l-transparent border-r-[14px] border-r-transparent border-t-[24px] border-t-amber-400 drop-shadow" />
+
+                  <div
+                    className="h-full w-full rounded-full border-8 border-white shadow-xl overflow-hidden"
+                    style={{
+                      transform: `rotate(${rotacionRuleta}deg)`,
+                      transition: 'transform 4.2s cubic-bezier(0.17, 0.67, 0.12, 0.99)',
+                    }}
+                  >
+                    <svg viewBox="0 0 200 200" className="h-full w-full">
+                      {PREMIOS_RULETA.map((premio, idx) => {
+                        const total = PREMIOS_RULETA.length
+                        const angulo = 360 / total
+                        const inicio = idx * angulo - 90
+                        const fin = inicio + angulo
+                        const rad1 = (Math.PI / 180) * inicio
+                        const rad2 = (Math.PI / 180) * fin
+                        const x1 = 100 + 100 * Math.cos(rad1)
+                        const y1 = 100 + 100 * Math.sin(rad1)
+                        const x2 = 100 + 100 * Math.cos(rad2)
+                        const y2 = 100 + 100 * Math.sin(rad2)
+                        const anguloTexto = inicio + angulo / 2
+
+                        return (
+                          <g key={premio.id}>
+                            <path
+                              d={`M100,100 L${x1},${y1} A100,100 0 0,1 ${x2},${y2} Z`}
+                              fill={premio.color}
+                              stroke="#ffffff"
+                              strokeWidth="1.5"
+                            />
+                            <text
+                              x="100"
+                              y="100"
+                              fill="#ffffff"
+                              fontSize="6.5"
+                              fontWeight="bold"
+                              textAnchor="end"
+                              dominantBaseline="middle"
+                              transform={`rotate(${anguloTexto}, 100, 100) translate(88, 0)`}
+                            >
+                              {premio.etiqueta}
+                            </text>
+                          </g>
+                        )
+                      })}
+                    </svg>
+                  </div>
+
+                  <button
+                    type="button"
+                    onClick={handleGirarRuleta}
+                    disabled={girando || estadisticasRuleta.girosDisponibles <= 0}
+                    className="absolute inset-0 m-auto h-20 w-20 rounded-full bg-white text-sky-700 font-black text-xs uppercase tracking-wider shadow-lg border-4 border-sky-100 hover:scale-105 disabled:opacity-60 disabled:hover:scale-100 transition"
+                  >
+                    {girando ? '...' : 'GIRAR'}
+                  </button>
+                </div>
+              </div>
+
+              <div className="lg:col-span-6 space-y-4">
+                <div className="grid grid-cols-3 gap-3 text-center">
+                  <div className="rounded-2xl bg-sky-50 p-3.5 border border-sky-100">
+                    <p className="text-[11px] font-bold text-slate-500 uppercase">Recargas</p>
+                    <p className="text-2xl font-black text-sky-700 mt-0.5">
+                      {estadisticasRuleta.totalRecargas}
+                    </p>
+                  </div>
+                  <div className="rounded-2xl bg-amber-50 p-3.5 border border-amber-200">
+                    <p className="text-[11px] font-bold text-amber-800 uppercase">Disponibles</p>
+                    <p className="text-2xl font-black text-amber-600 mt-0.5">
+                      {estadisticasRuleta.girosDisponibles}
+                    </p>
+                  </div>
+                  <div className="rounded-2xl bg-slate-50 p-3.5 border border-slate-200">
+                    <p className="text-[11px] font-bold text-slate-500 uppercase">Faltan</p>
+                    <p className="text-2xl font-black text-slate-800 mt-0.5">
+                      {estadisticasRuleta.faltanParaGiro}
+                    </p>
+                  </div>
+                </div>
+
+                {premioGanado && (
+                  <div className="rounded-2xl bg-gradient-to-r from-amber-50 to-sky-50 border border-amber-300 p-5">
+                    <p className="text-xs font-extrabold uppercase text-amber-700">
+                      Último premio obtenido
+                    </p>
+                    <h3 className="text-xl font-black text-slate-900 mt-1">{premioGanado.etiqueta}</h3>
+                    <p className="text-xs text-slate-600 mt-1">{premioGanado.detalle}</p>
+                    <a
+                      href={construirUrlWhatsappPedido(botellonesSolicitados, observaciones, true)}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="mt-4 inline-flex items-center justify-center rounded-full bg-emerald-600 hover:bg-emerald-700 text-white px-5 py-2.5 text-xs font-black uppercase tracking-wide shadow-sm transition"
+                    >
+                      Reclamar premio por WhatsApp
+                    </a>
+                  </div>
+                )}
+
+                <div className="rounded-2xl bg-slate-50 border border-slate-200 p-4 text-xs text-slate-600 space-y-1.5">
+                  <p className="font-bold text-slate-800">Premios disponibles en la ruleta:</p>
+                  <ul className="grid sm:grid-cols-2 gap-1.5">
+                    {PREMIOS_RULETA.map((p) => (
+                      <li key={p.id} className="flex items-center gap-1.5">
+                        <span className="h-2 w-2 rounded-full bg-sky-500" />
+                        <span>{p.etiqueta}</span>
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              </div>
+            </div>
+          </section>
+        )}
+
+        {/* ==================== VISTA: PEDIDOS E HISTORIAL ==================== */}
+        {vistaActiva === 'pedidos' && (
+          <section className="rounded-[2rem] bg-white border border-sky-100 p-6 shadow-sm">
+            <div className="flex flex-wrap gap-2 border-b border-sky-100 pb-4 mb-5">
+              {[
+                { id: 'entregas', label: 'Mis Pedidos' },
+                { id: 'botellones', label: 'Movimientos' },
+                { id: 'pagos', label: 'Pagos' },
+                { id: 'promos', label: 'Promociones' },
+              ].map((tab) => (
+                <button
+                  key={tab.id}
+                  type="button"
+                  onClick={() => setSubHistorial(tab.id)}
+                  className={`px-4 py-2 rounded-full text-xs font-extrabold transition ${
+                    subHistorial === tab.id
+                      ? 'bg-sky-600 text-white shadow-xs'
+                      : 'bg-sky-50 text-slate-600 hover:text-sky-700'
+                  }`}
+                >
+                  {tab.label}
+                </button>
               ))}
             </div>
-          )}
-        </section>
+
+            {subHistorial === 'entregas' && (
+              <div className="overflow-x-auto">
+                <table className="w-full text-left text-sm">
+                  <thead className="text-xs uppercase text-slate-400 border-b border-slate-100">
+                    <tr>
+                      <th className="py-2.5 pr-4">Fecha</th>
+                      <th className="py-2.5 pr-4">Estado</th>
+                      <th className="py-2.5 pr-4">Botellones</th>
+                      <th className="py-2.5 pr-4">Monto</th>
+                      <th className="py-2.5">Fidelización</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {entregas.length === 0 ? (
+                      <tr>
+                        <td colSpan={5} className="py-6 text-center text-slate-400 text-xs">
+                          Aún no tienes entregas registradas.
+                        </td>
+                      </tr>
+                    ) : (
+                      entregas.map((e) => (
+                        <tr key={e.id}>
+                          <td className="py-3 pr-4 text-xs text-slate-600">
+                            {e.fecha_visita ? String(e.fecha_visita).slice(0, 10) : '-'}
+                          </td>
+                          <td className="py-3 pr-4">
+                            <span className="px-2.5 py-0.5 rounded-full text-xs font-bold bg-sky-50 text-sky-700">
+                              {e.estado_entrega || 'registrada'}
+                            </span>
+                          </td>
+                          <td className="py-3 pr-4 font-bold text-slate-900">
+                            {e.botellones_entregados ?? 0}
+                          </td>
+                          <td className="py-3 pr-4 text-emerald-600 font-bold">
+                            ${Number(e.monto_total || 0).toFixed(2)}
+                          </td>
+                          <td className="py-3 text-xs">
+                            {e.es_fidelizacion_gratis ? (
+                              <span className="text-emerald-600 font-bold">6.ª gratis aplicada</span>
+                            ) : (
+                              <span className="text-slate-400">Normal</span>
+                            )}
+                          </td>
+                        </tr>
+                      ))
+                    )}
+                  </tbody>
+                </table>
+              </div>
+            )}
+
+            {subHistorial === 'botellones' && (
+              <div className="overflow-x-auto">
+                <table className="w-full text-left text-sm">
+                  <thead className="text-xs uppercase text-slate-400 border-b border-slate-100">
+                    <tr>
+                      <th className="py-2.5 pr-4">Fecha</th>
+                      <th className="py-2.5 pr-4">Estado</th>
+                      <th className="py-2.5">Botellones</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {entregas.length === 0 ? (
+                      <tr>
+                        <td colSpan={3} className="py-6 text-center text-slate-400 text-xs">
+                          Sin movimientos registrados todavía.
+                        </td>
+                      </tr>
+                    ) : (
+                      entregas.map((e) => (
+                        <tr key={e.id}>
+                          <td className="py-3 pr-4 text-xs text-slate-600">
+                            {e.fecha_visita ? String(e.fecha_visita).slice(0, 10) : '-'}
+                          </td>
+                          <td className="py-3 pr-4 text-xs text-slate-700 font-semibold">
+                            {e.estado_entrega || 'registrada'}
+                          </td>
+                          <td className="py-3 text-sky-600 font-bold">
+                            {e.botellones_entregados || 0}
+                          </td>
+                        </tr>
+                      ))
+                    )}
+                  </tbody>
+                </table>
+              </div>
+            )}
+
+            {subHistorial === 'pagos' && (
+              <div className="overflow-x-auto">
+                <table className="w-full text-left text-sm">
+                  <thead className="text-xs uppercase text-slate-400 border-b border-slate-100">
+                    <tr>
+                      <th className="py-2.5 pr-4">Fecha</th>
+                      <th className="py-2.5 pr-4">Monto</th>
+                      <th className="py-2.5 pr-4">Método</th>
+                      <th className="py-2.5">Estado</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {pagos.length === 0 ? (
+                      <tr>
+                        <td colSpan={4} className="py-6 text-center text-slate-400 text-xs">
+                          No hay pagos registrados aún.
+                        </td>
+                      </tr>
+                    ) : (
+                      pagos.map((p) => (
+                        <tr key={p.id}>
+                          <td className="py-3 pr-4 text-xs text-slate-600">
+                            {p.fecha_pago ? String(p.fecha_pago).slice(0, 10) : '-'}
+                          </td>
+                          <td className="py-3 pr-4 text-emerald-600 font-bold">
+                            ${Number(p.monto_pagado || 0).toFixed(2)}
+                          </td>
+                          <td className="py-3 pr-4 text-xs">{p.metodo_pago || '-'}</td>
+                          <td className="py-3 text-xs text-sky-700 font-semibold">
+                            {p.estado_pago || '-'}
+                          </td>
+                        </tr>
+                      ))
+                    )}
+                  </tbody>
+                </table>
+              </div>
+            )}
+
+            {subHistorial === 'promos' && (
+              <div className="grid sm:grid-cols-2 gap-4">
+                <div className="bg-sky-50 border border-sky-200 rounded-2xl p-4">
+                  <p className="text-xs text-sky-700 font-extrabold uppercase">Fidelización activa</p>
+                  <h3 className="text-base font-black text-slate-900 mt-1">
+                    6.ª entrega gratis por mes
+                  </h3>
+                  <p className="text-xs text-slate-600 mt-1">
+                    Completa 6 entregas en el mes calendario y la sexta se registra sin costo.
+                  </p>
+                </div>
+                {promociones.map((pr) => (
+                  <div key={pr.id} className="bg-slate-50 border border-slate-200 rounded-2xl p-4">
+                    <h3 className="text-base font-black text-slate-900">{pr.titulo}</h3>
+                    <p className="text-xs text-slate-600 mt-1">{pr.descripcion}</p>
+                  </div>
+                ))}
+              </div>
+            )}
+          </section>
+        )}
+
+        {/* ==================== VISTA: MI CUENTA Y NOTIFICACIONES ==================== */}
+        {vistaActiva === 'cuenta' && (
+          <section className="grid md:grid-cols-2 gap-6">
+            <div className="rounded-[2rem] bg-white border border-sky-100 p-6 shadow-sm space-y-3">
+              <h2 className="text-lg font-black text-slate-900">Datos de mi cuenta</h2>
+              <div className="text-sm space-y-2 text-slate-600">
+                <p>
+                  <strong className="text-slate-800">Nombre:</strong> {cliente?.nombres_completos}
+                </p>
+                <p>
+                  <strong className="text-slate-800">Teléfono:</strong> {cliente?.numero_telefonico}
+                </p>
+                <p>
+                  <strong className="text-slate-800">Correo:</strong> {cliente?.correo || 'No registrado'}
+                </p>
+                <p>
+                  <strong className="text-slate-800">Dirección:</strong> {cliente?.direccion}
+                </p>
+                {cliente?.referencia && (
+                  <p>
+                    <strong className="text-slate-800">Referencia:</strong> {cliente.referencia}
+                  </p>
+                )}
+              </div>
+            </div>
+
+            <div className="rounded-[2rem] bg-white border border-sky-100 p-6 shadow-sm">
+              <h2 className="text-lg font-black text-slate-900 mb-3">Notificaciones</h2>
+              {notificaciones.length === 0 ? (
+                <p className="text-xs text-slate-400">No tienes notificaciones registradas.</p>
+              ) : (
+                <ul className="space-y-2.5 max-h-60 overflow-y-auto pr-1">
+                  {notificaciones.map((n) => (
+                    <li
+                      key={n.id}
+                      className="bg-sky-50/70 border border-sky-100 rounded-2xl p-3 text-xs"
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="font-bold text-sky-700">{n.tipo_mensaje || 'Aviso'}</span>
+                        <span className="text-slate-500">{n.estado_envio || ''}</span>
+                      </div>
+                      {n.fecha_programada && (
+                        <p className="text-slate-400 mt-1">
+                          Programada: {String(n.fecha_programada).slice(0, 16)}
+                        </p>
+                      )}
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </div>
+          </section>
+        )}
       </main>
+
+      {/* Barra de navegación inferior flotante profesional */}
+      <nav
+        aria-label="Navegación principal del portal"
+        className="fixed bottom-4 left-1/2 -translate-x-1/2 z-50 w-[92%] max-w-md rounded-full bg-white/95 backdrop-blur-xl border border-sky-200/80 shadow-[0_14px_36px_rgba(2,132,199,0.16)] p-1.5 flex items-center justify-between gap-1"
+      >
+        {[
+          {
+            id: 'inicio',
+            label: 'Inicio',
+            renderIcon: (activo) => (
+              <svg
+                viewBox="0 0 24 24"
+                fill={activo ? 'currentColor' : 'none'}
+                stroke="currentColor"
+                strokeWidth="2.1"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                className="h-4 w-4"
+              >
+                <path d="M3 10.5 12 3l9 7.5" />
+                <path d="M5 9.5V19a1 1 0 0 0 1 1h4v-6h4v6h4a1 1 0 0 0 1-1V9.5" />
+              </svg>
+            ),
+          },
+          {
+            id: 'pedidos',
+            label: 'Historial',
+            renderIcon: (activo) => (
+              <svg
+                viewBox="0 0 24 24"
+                fill={activo ? 'currentColor' : 'none'}
+                stroke="currentColor"
+                strokeWidth="2.1"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                className="h-4 w-4"
+              >
+                <path d="M21 8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16Z" />
+                <path d="m3.3 7 8.7 5 8.7-5" />
+                <path d="M12 22V12" />
+              </svg>
+            ),
+          },
+          {
+            id: 'ruleta',
+            label: 'Ruleta',
+            badge: estadisticasRuleta.girosDisponibles > 0 ? estadisticasRuleta.girosDisponibles : null,
+            renderIcon: () => (
+              <svg
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="2.1"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                className="h-4 w-4"
+              >
+                <circle cx="12" cy="12" r="9" />
+                <circle cx="12" cy="12" r="2.5" />
+                <path d="M12 3v6.5" />
+                <path d="m19.8 16.5-5.6-3.2" />
+                <path d="m4.2 16.5 5.6-3.2" />
+              </svg>
+            ),
+          },
+          {
+            id: 'cuenta',
+            label: 'Cuenta',
+            renderIcon: (activo) => (
+              <svg
+                viewBox="0 0 24 24"
+                fill={activo ? 'currentColor' : 'none'}
+                stroke="currentColor"
+                strokeWidth="2.1"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                className="h-4 w-4"
+              >
+                <circle cx="12" cy="8" r="4" />
+                <path d="M20 21a8 8 0 0 0-16 0" />
+              </svg>
+            ),
+          },
+        ].map((item) => {
+          const activo = vistaActiva === item.id
+          return (
+            <button
+              key={item.id}
+              type="button"
+              onClick={() => setVistaActiva(item.id)}
+              className={`relative flex-1 flex items-center justify-center gap-1.5 py-2.5 px-3 rounded-full text-xs font-bold tracking-tight transition-all duration-200 ${
+                activo
+                  ? 'bg-sky-600 text-white shadow-sm'
+                  : 'text-slate-600 hover:bg-sky-50 hover:text-sky-700'
+              }`}
+            >
+              {item.renderIcon(activo)}
+              <span>{item.label}</span>
+              {item.badge && (
+                <span className="h-4 min-w-4 px-1 rounded-full bg-amber-400 text-slate-950 text-[10px] font-black flex items-center justify-center shadow-2xs">
+                  {item.badge}
+                </span>
+              )}
+            </button>
+          )
+        })}
+      </nav>
     </div>
   )
 }
