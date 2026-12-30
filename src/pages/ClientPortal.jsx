@@ -6,14 +6,33 @@ import { supabase } from '../lib/supabase'
 const WHATSAPP_EMPRESA = '593963886928'
 const LOGO_EMPRESA = '/images/logo.png'
 
+const META_GRATIS = 5 // recargas para ganar 1 gratis (igual que en AdminPortal)
+
 const PREMIOS_RULETA = [
   { id: 1, etiqueta: '1 Botellón GRATIS', detalle: '1 recarga de botellón gratis en tu próximo pedido', color: '#0284c7' },
   { id: 2, etiqueta: '50% en 2da recarga', detalle: '50% de descuento en tu segundo botellón', color: '#0ea5e9' },
   { id: 3, etiqueta: 'Llave de repuesto', detalle: '1 llave de repuesto gratis para tu botellón', color: '#0369a1' },
   { id: 4, etiqueta: '$1.00 de descuento', detalle: '$1.00 de descuento directo en tu pedido', color: '#38bdf8' },
-  { id: 5, etiqueta: '2 Botellones GRATIS', detalle: '2 recargas gratis en tu próxima entrega', color: '#0c4a6e' },
-  { id: 6, etiqueta: 'Entrega Express VIP', detalle: 'Prioridad máxima de entrega sin recargo', color: '#06b6d4' },
+  { id: 5, etiqueta: '$0.50 de descuento', detalle: '$0.50 de descuento en tu próxima entrega', color: '#0c4a6e' },
+  { id: 6, etiqueta: 'Sigue intentando', detalle: 'Suerte en la próxima ronda', color: '#06b6d4' },
 ]
+
+// La base guarda las fechas en UTC sin zona horaria: se convierten a la hora local
+function formatoFecha(valor) {
+  if (!valor) return '-'
+  let texto = String(valor).replace(' ', 'T')
+  if (texto.includes('T') && !/(Z|[+-]\d{2}(:?\d{2})?)$/i.test(texto)) texto += 'Z'
+  const f = new Date(texto)
+  return Number.isNaN(f.getTime()) ? '-' : f.toLocaleDateString('es-EC')
+}
+
+// Cuántas recargas de una entrega fueron gratis (las entregas antiguas marcaban solo una)
+function gratisDeEntrega(e) {
+  const obs = String(e.observaciones || '')
+  const marca = obs.match(/\[GRATIS:(\d+)\]/i)
+  if (marca) return Number(marca[1])
+  return e.es_fidelizacion_gratis || /\[6ta_gratis\]/i.test(obs) ? 1 : 0
+}
 
 export default function ClientPortal() {
   const navigate = useNavigate()
@@ -23,11 +42,6 @@ export default function ClientPortal() {
   const [subHistorial, setSubHistorial] = useState('entregas') // 'entregas' | 'botellones' | 'pagos' | 'promos'
 
   const [cliente, setCliente] = useState(null)
-  const [fidelidad, setFidelidad] = useState({
-    entregas_mes_actual: 0,
-    faltan_para_gratis: 6,
-    proxima_es_gratis: false,
-  })
   const [entregas, setEntregas] = useState([])
   const [pagos, setPagos] = useState([])
   const [notificaciones, setNotificaciones] = useState([])
@@ -45,8 +59,8 @@ export default function ClientPortal() {
   const [girando, setGirando] = useState(false)
   const [premioGanado, setPremioGanado] = useState(null)
 
-  const cargarPortalCliente = useCallback(async () => {
-    setCargando(true)
+  const cargarPortalCliente = useCallback(async (silencioso = false) => {
+    if (!silencioso) setCargando(true)
     setErrorMsg('')
 
     try {
@@ -60,10 +74,13 @@ export default function ClientPortal() {
         .from('clientes')
         .select('*')
         .eq('auth_user_id', user.id)
-        .single()
+        .maybeSingle()
 
-      if (cliError || !cli) {
-        throw new Error('No se encontró la ficha de cliente vinculada a tu cuenta.')
+      if (cliError) {
+        throw new Error(`Error al leer tu ficha: ${cliError.message}`)
+      }
+      if (!cli) {
+        throw new Error(`No hay una ficha de cliente vinculada a la cuenta ${user.email}.`)
       }
 
       setCliente(cli)
@@ -83,14 +100,7 @@ export default function ClientPortal() {
         }
       }
 
-      const [
-        { data: fidData },
-        { data: entData },
-        { data: pagData },
-        { data: notifData },
-        { data: promoData },
-      ] = await Promise.all([
-        supabase.rpc('estado_fidelizacion_cliente', { p_cliente_id: cli.id }),
+      const resultados = await Promise.all([
         supabase
           .from('entregas')
           .select('*')
@@ -113,11 +123,10 @@ export default function ClientPortal() {
           .order('id', { ascending: false }),
       ])
 
-      if (Array.isArray(fidData) && fidData[0]) {
-        setFidelidad(fidData[0])
-      } else if (fidData && typeof fidData === 'object') {
-        setFidelidad(fidData)
-      }
+      const fallo = resultados.find((r) => r.error)
+      if (fallo) setErrorMsg(`No se pudo cargar parte de tu información: ${fallo.error.message}`)
+
+      const [entData, pagData, notifData, promoData] = resultados.map((r) => r.data)
 
       setEntregas(entData || [])
       setPagos(pagData || [])
@@ -132,7 +141,31 @@ export default function ClientPortal() {
 
   useEffect(() => {
     cargarPortalCliente()
+
+    // Actualiza los datos al volver a la pestaña o a la app
+    const alVolver = () => {
+      if (document.visibilityState === 'visible') cargarPortalCliente(true)
+    }
+    document.addEventListener('visibilitychange', alVolver)
+    return () => document.removeEventListener('visibilitychange', alVolver)
   }, [cargarPortalCliente])
+
+  // Recarga gratis: se cuentan recargas (no entregas ni valor), igual que en el panel admin
+  const fidelidad = useMemo(() => {
+    let recargas = 0
+    let gratisUsadas = 0
+    for (const e of entregas) {
+      if (String(e.estado_entrega || '').toLowerCase() !== 'entregada') continue
+      let cantidad = Number(e.botellones_entregados || 1)
+      const gratis = gratisDeEntrega(e)
+      gratisUsadas += gratis
+      cantidad = Math.max(0, cantidad - gratis) // las gratis no suman
+      recargas += cantidad
+    }
+    const tieneGratis = Math.floor(recargas / META_GRATIS) > gratisUsadas
+    const avance = tieneGratis ? META_GRATIS : recargas % META_GRATIS
+    return { avance, faltan: META_GRATIS - avance, tieneGratis }
+  }, [entregas])
 
   // Cálculo de recargas acumuladas y giros disponibles (1 giro cada 10 recargas)
   const estadisticasRuleta = useMemo(() => {
@@ -190,7 +223,7 @@ export default function ClientPortal() {
       `🧴 *Cantidad:* ${cantidad} botellón(es)`,
       obs ? `📝 *Observaciones:* ${obs}` : null,
       incluirPremio && premioGanado ? `🎁 *Premio Ruleta:* ${premioGanado.etiqueta} (${premioGanado.detalle})` : null,
-      fidelidad.proxima_es_gratis ? '⭐ *Nota:* ¡Aplica 6.ª entrega GRATIS del mes!' : null,
+      fidelidad.tieneGratis ? '⭐ *Nota:* ¡Tengo 1 recarga GRATIS disponible!' : null,
     ].filter(Boolean)
 
     return `https://wa.me/${WHATSAPP_EMPRESA}?text=${encodeURIComponent(lineas.join('\n'))}`
@@ -421,22 +454,22 @@ export default function ClientPortal() {
               <div className="md:col-span-7 rounded-[2rem] bg-gradient-to-br from-sky-600 via-sky-500 to-cyan-500 text-white p-6 shadow-md">
                 <div className="flex items-center justify-between gap-2">
                   <span className="text-xs font-extrabold uppercase tracking-wider text-sky-100">
-                    Tarjeta de Fidelización Mensual
+                    Tarjeta de Fidelización
                   </span>
                   <span className="rounded-full bg-white/20 backdrop-blur-xs px-3 py-1 text-xs font-black">
-                    {fidelidad.entregas_mes_actual || 0} / 6
+                    {fidelidad.avance} / {META_GRATIS}
                   </span>
                 </div>
 
                 <h3 className="text-xl sm:text-2xl font-black mt-2">
-                  {fidelidad.proxima_es_gratis
-                    ? '¡Felicidades! Tu próxima entrega es GRATIS'
-                    : `Te faltan ${fidelidad.faltan_para_gratis ?? 6} entrega(s) para tu 6.ª gratis`}
+                  {fidelidad.tieneGratis
+                    ? '¡Felicidades! Tienes 1 recarga GRATIS'
+                    : `Te faltan ${fidelidad.faltan} recarga(s) para tu recarga gratis`}
                 </h3>
 
                 <div className="mt-5 grid grid-cols-6 gap-2">
                   {[1, 2, 3, 4, 5, 6].map((paso) => {
-                    const completado = paso <= (fidelidad.entregas_mes_actual || 0)
+                    const completado = paso <= META_GRATIS ? paso <= fidelidad.avance : fidelidad.tieneGratis
                     return (
                       <div
                         key={paso}
@@ -682,7 +715,7 @@ export default function ClientPortal() {
                       entregas.map((e) => (
                         <tr key={e.id}>
                           <td className="py-3 pr-4 text-xs text-slate-600">
-                            {e.fecha_visita ? String(e.fecha_visita).slice(0, 10) : '-'}
+                            {formatoFecha(e.fecha_visita)}
                           </td>
                           <td className="py-3 pr-4">
                             <span className="px-2.5 py-0.5 rounded-full text-xs font-bold bg-sky-50 text-sky-700">
@@ -697,7 +730,7 @@ export default function ClientPortal() {
                           </td>
                           <td className="py-3 text-xs">
                             {e.es_fidelizacion_gratis ? (
-                              <span className="text-emerald-600 font-bold">6.ª gratis aplicada</span>
+                              <span className="text-emerald-600 font-bold">Gratis aplicada</span>
                             ) : (
                               <span className="text-slate-400">Normal</span>
                             )}
@@ -731,7 +764,7 @@ export default function ClientPortal() {
                       entregas.map((e) => (
                         <tr key={e.id}>
                           <td className="py-3 pr-4 text-xs text-slate-600">
-                            {e.fecha_visita ? String(e.fecha_visita).slice(0, 10) : '-'}
+                            {formatoFecha(e.fecha_visita)}
                           </td>
                           <td className="py-3 pr-4 text-xs text-slate-700 font-semibold">
                             {e.estado_entrega || 'registrada'}
@@ -769,7 +802,7 @@ export default function ClientPortal() {
                       pagos.map((p) => (
                         <tr key={p.id}>
                           <td className="py-3 pr-4 text-xs text-slate-600">
-                            {p.fecha_pago ? String(p.fecha_pago).slice(0, 10) : '-'}
+                            {formatoFecha(p.fecha_pago)}
                           </td>
                           <td className="py-3 pr-4 text-emerald-600 font-bold">
                             ${Number(p.monto_pagado || 0).toFixed(2)}
@@ -791,10 +824,10 @@ export default function ClientPortal() {
                 <div className="bg-sky-50 border border-sky-200 rounded-2xl p-4">
                   <p className="text-xs text-sky-700 font-extrabold uppercase">Fidelización activa</p>
                   <h3 className="text-base font-black text-slate-900 mt-1">
-                    6.ª entrega gratis por mes
+                    1 recarga gratis por cada 5
                   </h3>
                   <p className="text-xs text-slate-600 mt-1">
-                    Completa 6 entregas en el mes calendario y la sexta se registra sin costo.
+                    Cada 5 recargas acumuladas ganas 1 recarga gratis.
                   </p>
                 </div>
                 {promociones.map((pr) => (

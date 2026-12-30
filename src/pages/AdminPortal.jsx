@@ -15,13 +15,12 @@ function crearClienteAuthTemporal() {
       persistSession: false,
       autoRefreshToken: false,
       detectSessionInUrl: false,
-      storageKey: 'alta-clientes-temporal', // evita chocar con la sesión del admin
+      storageKey: 'alta-clientes-temporal',
     },
   })
 }
 
 // --- Utilidades de fecha ---
-// La base guarda las fechas en UTC sin zona horaria: hay que indicarlo al leerlas
 function aFecha(valor) {
   if (!valor) return null
   let texto = String(valor).replace(' ', 'T')
@@ -53,7 +52,40 @@ function formatoFechaHora(valor) {
   return f ? f.toLocaleString('es-EC', { dateStyle: 'short', timeStyle: 'short' }) : '-'
 }
 
-const META_GRATIS = 5 // recargas pagadas para ganar 1 gratis
+function formatoHora(valor) {
+  const f = aFecha(valor)
+  return f ? f.toLocaleTimeString('es-EC', { hour: '2-digit', minute: '2-digit' }) : '-'
+}
+
+const META_GRATIS = 5
+
+function gratisDeEntrega(e) {
+  const obs = String(e.observaciones || '')
+  const marca = obs.match(/\[GRATIS:(\d+)\]/i)
+  if (marca) return Number(marca[1])
+  return e.es_fidelizacion_gratis || /\[6ta_gratis\]/i.test(obs) ? 1 : 0
+}
+
+function calcularGratis(pagadas, usadas, cantidad) {
+  let pendientes = Math.max(0, Math.floor(pagadas / META_GRATIS) - usadas)
+  let total = pagadas
+  let gratis = 0
+  for (let i = 0; i < cantidad; i++) {
+    if (pendientes > 0) {
+      gratis++
+      pendientes--
+    } else if (++total % META_GRATIS === 0) {
+      pendientes++
+    }
+  }
+  return { gratis, avance: total % META_GRATIS, pendientes }
+}
+
+function textoGratis({ gratis, avance, pendientes }, cantidad) {
+  const tarjeta = pendientes ? 'queda con 1 recarga gratis para la próxima' : `queda en ${avance} / ${META_GRATIS}`
+  if (!gratis) return pendientes ? `La tarjeta ${tarjeta}.` : ''
+  return `🎁 ${gratis} de estas ${cantidad} recarga(s) es GRATIS: cobra solo ${cantidad - gratis}. La tarjeta ${tarjeta}.`
+}
 
 const PERIODOS = [
   { id: 'hoy', label: 'Hoy' },
@@ -64,10 +96,32 @@ const PERIODOS = [
 ]
 
 const CAMPO =
-  'w-full rounded-xl bg-slate-950 border border-slate-700 px-3 py-2.5 text-sm text-white focus:outline-none focus:border-sky-500'
-const TARJETA = 'bg-slate-900 border border-slate-800 rounded-2xl p-4 lg:p-5'
+  'w-full rounded-xl bg-slate-950/90 border border-slate-700/80 px-3.5 py-2.5 text-sm text-white placeholder:text-slate-500 focus:outline-none focus:border-sky-500 focus:ring-2 focus:ring-sky-500/20 transition'
+const TARJETA =
+  'bg-slate-900/90 border border-slate-800/90 rounded-2xl p-4 lg:p-5 shadow-sm'
 
-// --- Iconos SVG compactos para la barra inferior ---
+// Estilos diferenciados para los botones de estado y método de pago
+const btnEstadoPago = (activo, tipo) => {
+  if (!activo) {
+    return 'h-12 rounded-xl text-sm font-bold border border-slate-700/80 bg-slate-950 text-slate-400 hover:text-slate-200 hover:border-slate-600 transition'
+  }
+  if (tipo === 'pagado') {
+    return 'h-12 rounded-xl text-sm font-bold border border-emerald-400/70 bg-emerald-600 text-white shadow-lg shadow-emerald-950/60 transition'
+  }
+  return 'h-12 rounded-xl text-sm font-bold border border-amber-400/70 bg-amber-500 text-slate-950 shadow-lg shadow-amber-950/60 transition'
+}
+
+const btnMetodoPago = (activo, metodo) => {
+  if (!activo) {
+    return 'h-11 rounded-xl text-sm font-bold border border-slate-700/80 bg-slate-950 text-slate-400 hover:text-slate-200 hover:border-slate-600 transition'
+  }
+  if (metodo === 'efectivo') {
+    return 'h-11 rounded-xl text-sm font-bold border border-emerald-400/60 bg-emerald-950 text-emerald-200 ring-1 ring-emerald-500/40 transition'
+  }
+  return 'h-11 rounded-xl text-sm font-bold border border-violet-400/60 bg-violet-950 text-violet-200 ring-1 ring-violet-500/40 transition'
+}
+
+// --- Iconos SVG ---
 function IconoEntregas({ className = 'w-5 h-5' }) {
   return (
     <svg className={className} fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.8}>
@@ -107,7 +161,7 @@ export default function AdminPortal() {
   const [okMsg, setOkMsg] = useState('')
   const [perfil, setPerfil] = useState(null)
 
-  const [pestana, setPestana] = useState('entregas') // 'entregas' | 'cobrar' | 'clientes' | 'reportes'
+  const [pestana, setPestana] = useState('entregas')
 
   const [clientes, setClientes] = useState([])
   const [usuarios, setUsuarios] = useState([])
@@ -115,22 +169,14 @@ export default function AdminPortal() {
   const [pagos, setPagos] = useState([])
   const [notificaciones, setNotificaciones] = useState([])
 
-  // 1. Entregas: buscador de cliente + alta + modal de pago
-  const [soloEntregasHoy, setSoloEntregasHoy] = useState(true)
+  // 1. Entregas
   const [busquedaClienteEntrega, setBusquedaClienteEntrega] = useState('')
   const [miUsuarioId, setMiUsuarioId] = useState(null)
   const [montoTotalEntrega, setMontoTotalEntrega] = useState('')
   const [metodoPagoInicialEntrega, setMetodoPagoInicialEntrega] = useState('efectivo')
   const [estadoPagoInicialEntrega, setEstadoPagoInicialEntrega] = useState('pago_pendiente')
   const [obsNuevaEntrega, setObsNuevaEntrega] = useState('')
-  const [aplicarSextaGratis, setAplicarSextaGratis] = useState(false)
   const [aplicarPremioRuleta, setAplicarPremioRuleta] = useState(false)
-
-  const [entregaSeleccionada, setEntregaSeleccionada] = useState(null)
-  const [estadoPagoModal, setEstadoPagoModal] = useState('pagado')
-  const [montoPagoModal, setMontoPagoModal] = useState('')
-  const [metodoPagoModal, setMetodoPagoModal] = useState('efectivo')
-  const [observacionPagoModal, setObservacionPagoModal] = useState('')
   const [guardandoPagoEntrega, setGuardandoPagoEntrega] = useState(false)
 
   // 2. Cuentas por cobrar
@@ -161,9 +207,9 @@ export default function AdminPortal() {
 
   // 4. Reportes
   const [filtroClienteReporte, setFiltroClienteReporte] = useState('')
-  const [filtroTransaccionReporte, setFiltroTransaccionReporte] = useState('todos') // 'todos' | 'efectivo' | 'transferencia' | 'sexta_gratis' | 'ruleta'
+  const [filtroTransaccionReporte, setFiltroTransaccionReporte] = useState('todos')
   const [periodoReporte, setPeriodoReporte] = useState('hoy')
-  const [porEntregar, setPorEntregar] = useState(null) // entrega pendiente que se está cobrando
+  const [porEntregar, setPorEntregar] = useState(null)
   const [recargasModal, setRecargasModal] = useState(1)
 
   const cargarTodo = useCallback(async () => {
@@ -238,14 +284,12 @@ export default function AdminPortal() {
     cargarTodo()
   }, [cargarTodo])
 
-  // Rol actual
   const esRepartidor = useMemo(
     () => String(perfil?.rol || '').trim().toLowerCase() === 'repartidor',
     [perfil]
   )
   const esAdmin = !esRepartidor
 
-  // Si un repartidor estaba en clientes por algún motivo, redirigir a entregas
   useEffect(() => {
     if (esRepartidor && pestana === 'clientes') {
       setPestana('entregas')
@@ -262,12 +306,6 @@ export default function AdminPortal() {
     [clientes]
   )
 
-  const usuariosMap = useMemo(
-    () => Object.fromEntries(usuarios.map((u) => [u.id, u])),
-    [usuarios]
-  )
-
-  // --- Fidelización (6ta gratis) y premios de ruleta por cliente ---
   const promoPorCliente = useMemo(() => {
     const mapa = {}
     for (const c of clientes) {
@@ -281,22 +319,18 @@ export default function AdminPortal() {
       }
     }
 
-    // Contar botellones/entregas entregadas para 6ta gratis
     for (const e of entregas) {
       if (String(e.estado_entrega || '').toLowerCase() !== 'entregada') continue
       if (!mapa[e.cliente_id]) continue
-      const obs = String(e.observaciones || '').toLowerCase()
       let recargas = Number(e.botellones_entregados || 1)
-      if (e.es_fidelizacion_gratis || obs.includes('[6ta_gratis]')) {
-        mapa[e.cliente_id].gratisUsadas += 1
-        recargas = Math.max(0, recargas - 1) // la gratis no suma
-      }
+      const gratis = gratisDeEntrega(e)
+      mapa[e.cliente_id].gratisUsadas += gratis
+      recargas = Math.max(0, recargas - gratis)
       mapa[e.cliente_id].entregasPagadasCiclo += recargas
     }
 
     for (const c of clientes) {
       const info = mapa[c.id]
-      // Cada `META_GRATIS` botellones comprados gana 1 gratis, hasta que la use
       const ganadas = Math.floor(info.entregasPagadasCiclo / META_GRATIS)
       info.leTocaSextaGratis = ganadas > info.gratisUsadas
       info.faltanParaSexta = info.leTocaSextaGratis
@@ -305,7 +339,6 @@ export default function AdminPortal() {
       info.proximoSextaGratis = info.faltanParaSexta <= 1
     }
 
-    // Detectar premios de ruleta en notificaciones pendientes
     for (const n of notificaciones) {
       if (!mapa[n.cliente_id]) continue
       const tipo = String(n.tipo_mensaje || '').toLowerCase()
@@ -340,7 +373,6 @@ export default function AdminPortal() {
     return 'pago_pendiente'
   }
 
-  // Buscador para agregar clientes a la lista de entregas
   const clientesFiltradosEntrega = useMemo(() => {
     const q = busquedaClienteEntrega.trim().toLowerCase()
     if (!q) return []
@@ -353,7 +385,6 @@ export default function AdminPortal() {
       .slice(0, 6)
   }, [clientes, busquedaClienteEntrega])
 
-  // Pendientes de entrega: se quedan en la lista hasta entregarlas, aunque sean de otro día
   const pendientesEntrega = useMemo(
     () =>
       entregas
@@ -367,30 +398,18 @@ export default function AdminPortal() {
     [entregas]
   )
 
-  const entregasFiltradasDia = useMemo(
+  // Solo las entregas realizadas el día de hoy (se limpia al cambiar de día)
+  const entregadasHoy = useMemo(
     () =>
-      entregas.filter(
-        (e) =>
-          String(e.estado_entrega || '').toLowerCase() === 'entregada' &&
-          (!soloEntregasHoy || estaEnPeriodo(e.fecha_visita, 'hoy'))
-      ),
-    [entregas, soloEntregasHoy]
+      entregas
+        .filter(
+          (e) =>
+            String(e.estado_entrega || '').toLowerCase() === 'entregada' &&
+            estaEnPeriodo(e.fecha_visita, 'hoy')
+        )
+        .sort((a, b) => aFecha(b.fecha_visita) - aFecha(a.fecha_visita)),
+    [entregas]
   )
-
-  function abrirModalPagoEntrega(entrega) {
-    limpiarAvisos()
-    const estadoActual = obtenerEstadoPagoEntrega(entrega)
-    const monto = Number(entrega.monto_total || 0)
-    const yaPagado = Number(pagosPorEntregaId[entrega.id] || 0)
-    const saldoRestante = Math.max(0, Number((monto - yaPagado).toFixed(2)))
-
-    setEntregaSeleccionada(entrega)
-    setEstadoPagoModal(estadoActual)
-    setRecargasModal(Number(entrega.botellones_entregados) || 1)
-    setMontoPagoModal(estadoActual === 'pagado' ? String(monto || '') : String(saldoRestante || monto || ''))
-    setMetodoPagoModal('efectivo')
-    setObservacionPagoModal(entrega.observaciones || '')
-  }
 
   async function agregarALista(cli) {
     limpiarAvisos()
@@ -426,7 +445,6 @@ export default function AdminPortal() {
     setRecargasModal(Number(entrega.botellones_entregados) || 1)
     setEstadoPagoInicialEntrega('pagado')
     setMetodoPagoInicialEntrega('efectivo')
-    setAplicarSextaGratis(false)
     setAplicarPremioRuleta(false)
     setObsNuevaEntrega('')
   }
@@ -461,14 +479,17 @@ export default function AdminPortal() {
       setErrorMsg('Indica por cuántas recargas vale esta entrega.')
       return
     }
-    if (monto <= 0 && !aplicarSextaGratis && !aplicarPremioRuleta) {
+    const info = promoPorCliente[porEntregar.cliente_id]
+    const calculo = calcularGratis(info?.entregasPagadasCiclo || 0, info?.gratisUsadas || 0, recargas)
+    const todoGratis = calculo.gratis === recargas
+    if (monto <= 0 && !todoGratis && !aplicarPremioRuleta) {
       setErrorMsg('Escribe el valor de la entrega.')
       return
     }
 
     const obsFinal = [
-      pagado ? '[PAGADO]' : '[PAGO_PENDIENTE]',
-      aplicarSextaGratis ? '[6TA_GRATIS]' : '',
+      pagado || (todoGratis && monto === 0) ? '[PAGADO]' : '[PAGO_PENDIENTE]',
+      calculo.gratis ? `[GRATIS:${calculo.gratis}]` : '',
       aplicarPremioRuleta ? '[RULETA]' : '',
       String(porEntregar.observaciones || '').replace(/\[(PAGADO|PAGO_PENDIENTE)\]/gi, '').trim(),
       obsNuevaEntrega.trim(),
@@ -478,7 +499,6 @@ export default function AdminPortal() {
 
     setGuardandoPagoEntrega(true)
     try {
-      // El filtro neq evita cobrar dos veces la misma entrega desde dos teléfonos
       const { data, error } = await supabase
         .from('entregas')
         .update({
@@ -488,7 +508,7 @@ export default function AdminPortal() {
           monto_total: monto,
           estado_entrega: 'entregada',
           observaciones: obsFinal,
-          es_fidelizacion_gratis: aplicarSextaGratis,
+          es_fidelizacion_gratis: calculo.gratis > 0,
         })
         .eq('id', porEntregar.id)
         .neq('estado_entrega', 'entregada')
@@ -527,8 +547,8 @@ export default function AdminPortal() {
         }
       }
 
-      setOkMsg('Entrega registrada.')
       await cargarTodo()
+      setOkMsg(`Entrega registrada. ${textoGratis(calculo, recargas)}`)
     } catch (err) {
       await cargarTodo()
       setErrorMsg(err.message || 'No se pudo registrar la entrega.')
@@ -537,101 +557,9 @@ export default function AdminPortal() {
     }
   }
 
-  async function handleGuardarPagoModal(e) {
-    e.preventDefault()
-    if (!entregaSeleccionada) return
-    limpiarAvisos()
-    setGuardandoPagoEntrega(true)
-
-    try {
-      const entrega = entregaSeleccionada
-      const cli = clientesMap[entrega.cliente_id]
-      const montoEntrega = Number(entrega.monto_total || 0)
-      const yaPagado = Number(pagosPorEntregaId[entrega.id] || 0)
-      const montoCobradoAhora = Math.max(0, Number(montoPagoModal) || 0)
-
-      const obsLimpia = String(observacionPagoModal || entrega.observaciones || '')
-        .replace(/\[PAGADO\]/gi, '')
-        .replace(/\[PAGO_PENDIENTE\]/gi, '')
-        .trim()
-
-      const { error: errRec } = await supabase
-        .from('entregas')
-        .update({ botellones_entregados: Number(recargasModal) || 1 })
-        .eq('id', entrega.id)
-      if (errRec) throw new Error(errRec.message)
-
-      if (estadoPagoModal === 'pagado') {
-        const nuevaObs = `[PAGADO] ${obsLimpia}`.trim()
-        const { error: errEnt } = await supabase
-          .from('entregas')
-          .update({
-            estado_entrega: 'entregada',
-            observaciones: nuevaObs || '[PAGADO]',
-          })
-          .eq('id', entrega.id)
-
-        if (errEnt) throw new Error(errEnt.message)
-
-        const montoRegistrar =
-          montoCobradoAhora > 0 ? montoCobradoAhora : Math.max(0, montoEntrega - yaPagado)
-        if (montoRegistrar > 0) {
-          const { error: errPago } = await supabase.from('pagos').insert([
-            {
-              cliente_id: entrega.cliente_id,
-              entrega_id: entrega.id,
-              monto_pagado: montoRegistrar,
-              metodo_pago: metodoPagoModal,
-              fecha_pago: new Date().toISOString(),
-              estado_pago: 'Pagado',
-            },
-          ])
-          if (errPago) throw new Error(errPago.message)
-        }
-
-        if (cli && Number(cli.deuda_total || 0) > 0 && montoRegistrar > 0) {
-          const deudaActualizada = Math.max(
-            0,
-            Number((Number(cli.deuda_total || 0) - montoRegistrar).toFixed(2))
-          )
-          await supabase.from('clientes').update({ deuda_total: deudaActualizada }).eq('id', cli.id)
-        }
-
-        setOkMsg(`Entrega #${entrega.id} marcada como PAGADA (${metodoPagoModal}).`)
-      } else {
-        const nuevaObs = `[PAGO_PENDIENTE] ${obsLimpia}`.trim()
-        const { error: errEnt } = await supabase
-          .from('entregas')
-          .update({
-            estado_entrega: 'entregada',
-            observaciones: nuevaObs || '[PAGO_PENDIENTE]',
-          })
-          .eq('id', entrega.id)
-
-        if (errEnt) throw new Error(errEnt.message)
-
-        const pendienteEntrega = Math.max(0, montoEntrega - yaPagado)
-        if (cli && pendienteEntrega > 0 && obtenerEstadoPagoEntrega(entrega) !== 'pago_pendiente') {
-          const nuevaDeuda = Number((Number(cli.deuda_total || 0) + pendienteEntrega).toFixed(2))
-          await supabase.from('clientes').update({ deuda_total: nuevaDeuda }).eq('id', cli.id)
-        }
-
-        setOkMsg(`Entrega #${entrega.id} marcada como PAGO PENDIENTE.`)
-      }
-
-      setEntregaSeleccionada(null)
-      await cargarTodo()
-    } catch (err) {
-      setErrorMsg(err.message || 'Error al actualizar el estado de pago.')
-    } finally {
-      setGuardandoPagoEntrega(false)
-    }
-  }
-
   // --- 2. Cuentas por cobrar ---
   const clientesDeudores = useMemo(
-    () =>
-      clientes.filter((c) => Number(c.deuda_total || 0) > 0),
+    () => clientes.filter((c) => Number(c.deuda_total || 0) > 0),
     [clientes]
   )
 
@@ -672,34 +600,26 @@ export default function AdminPortal() {
 
     setGuardandoAbono(true)
     try {
-      if (abono > 0) {
-        const { error: errPago } = await supabase.from('pagos').insert([
-          {
-            cliente_id: cli.id,
-            entrega_id: null,
-            monto_pagado: abono,
-            metodo_pago: metodoAbono,
-            fecha_pago: new Date().toISOString(),
-            estado_pago: 'Pagado',
-          },
-        ])
-        if (errPago) throw new Error(errPago.message)
-      }
+      const { error: errPago } = await supabase.from('pagos').insert([
+        {
+          cliente_id: cli.id,
+          entrega_id: null,
+          monto_pagado: abono,
+          metodo_pago: metodoAbono,
+          fecha_pago: new Date().toISOString(),
+          estado_pago: 'Pagado',
+        },
+      ])
+      if (errPago) throw new Error(errPago.message)
 
       const nuevaDeuda = Math.max(0, Number((deudaActual - abono).toFixed(2)))
-      const updateCli = {
-        deuda_total: nuevaDeuda,
-      }
-      if (obsAbono.trim()) {
-        updateCli.referencia = obsAbono.trim()
-      }
+      const updateCli = { deuda_total: nuevaDeuda }
+      if (obsAbono.trim()) updateCli.referencia = obsAbono.trim()
 
       const { error: errCli } = await supabase.from('clientes').update(updateCli).eq('id', cli.id)
       if (errCli) throw new Error(errCli.message)
 
-      setOkMsg(
-        `Cobro registrado a ${cli.nombres_completos}. Saldo pendiente: $${nuevaDeuda.toFixed(2)}.`
-      )
+      setOkMsg(`Cobro registrado a ${cli.nombres_completos}. Saldo pendiente: $${nuevaDeuda.toFixed(2)}.`)
       setAbonoAbierto(false)
       setMontoAbono('')
       setObsAbono('')
@@ -811,7 +731,6 @@ export default function AdminPortal() {
         const correo = correoCliente.trim()
         const clave = claveCliente.trim()
 
-        // La cuenta de acceso es opcional: si falla, el cliente se guarda igual
         if (clave) {
           if (!correo) throw new Error('Para asignar una clave debes escribir el correo.')
           if (clave.length < 6) {
@@ -831,7 +750,6 @@ export default function AdminPortal() {
             if (signUpErr) {
               avisoAcceso = signUpErr.message
             } else if (signUpData?.user?.identities?.length === 0) {
-              // Supabase responde así, sin error, cuando el correo ya está registrado
               avisoAcceso = 'ese correo ya está registrado.'
             } else {
               authUserId = signUpData?.user?.id || null
@@ -852,7 +770,6 @@ export default function AdminPortal() {
 
       resetearFormularioCliente()
       await cargarTodo()
-      // Va después de cargarTodo porque esa función borra los errores
       if (avisoAcceso) {
         setErrorMsg(`El cliente se guardó SIN acceso a la app: ${avisoAcceso}`)
       }
@@ -894,7 +811,7 @@ export default function AdminPortal() {
       if (p.entrega_id) entregasConPagoRegistrado.add(p.entrega_id)
 
       const obsEnt = String(entRelacionada?.observaciones || '').toLowerCase()
-      const esSexta = Boolean(entRelacionada?.es_fidelizacion_gratis) || obsEnt.includes('[6ta_gratis]')
+      const esSexta = Boolean(entRelacionada) && gratisDeEntrega(entRelacionada) > 0
       const esRuleta = obsEnt.includes('[ruleta]')
 
       eventos.push({
@@ -915,7 +832,7 @@ export default function AdminPortal() {
       if (String(e.estado_entrega || '').toLowerCase() !== 'entregada') continue
       if (entregasConPagoRegistrado.has(e.id)) continue
       const obsEnt = String(e.observaciones || '').toLowerCase()
-      const esSexta = Boolean(e.es_fidelizacion_gratis) || obsEnt.includes('[6ta_gratis]')
+      const esSexta = gratisDeEntrega(e) > 0
       const esRuleta = obsEnt.includes('[ruleta]')
       const monto = Number(e.monto_total || 0)
 
@@ -945,7 +862,6 @@ export default function AdminPortal() {
     const coincideCliente = (id) =>
       !filtroClienteReporte || String(id) === String(filtroClienteReporte)
 
-    // Solo dinero realmente cobrado
     const cobros = movimientosGanados
       .filter((m) => estaEnPeriodo(m.fecha, periodo) && coincideCliente(m.clienteId))
       .filter((m) => {
@@ -988,18 +904,26 @@ export default function AdminPortal() {
   if (cargando) {
     return (
       <div className="min-h-screen bg-slate-950 text-white flex items-center justify-center">
-        <p className="text-sky-300 text-sm">Cargando panel operativo...</p>
+        <p className="text-sky-300 text-sm font-medium">Cargando panel operativo...</p>
       </div>
     )
   }
 
-  const entregasHoyCount = entregas.filter(
-    (e) =>
-      String(e.estado_entrega || '').toLowerCase() === 'entregada' &&
-      estaEnPeriodo(e.fecha_visita, 'hoy')
-  ).length
+  const entregasHoyCount = entregadasHoy.length
   const promoCobro = porEntregar ? promoPorCliente[porEntregar.cliente_id] : null
   const clienteAbono = clientesMap[Number(clienteIdAbono)]
+  const avisoCobro = porEntregar && Number(recargasModal) > 0
+    ? textoGratis(
+        calcularGratis(promoCobro?.entregasPagadasCiclo || 0, promoCobro?.gratisUsadas || 0, Number(recargasModal)),
+        Number(recargasModal)
+      )
+    : ''
+  const cajaAviso = (texto) =>
+    texto && (
+      <p role="status" className="rounded-xl border border-emerald-700/80 bg-emerald-950/80 px-3.5 py-2.5 text-sm font-semibold text-emerald-100">
+        {texto}
+      </p>
+    )
   const verPorCobrar = !esRepartidor && periodoReporte === 'por_cobrar'
 
   const tabsNavegacion = [
@@ -1012,11 +936,12 @@ export default function AdminPortal() {
   ]
 
   const boton = (activo) =>
-    `h-11 rounded-2xl text-sm font-bold border transition ${
-      activo ? 'bg-sky-600 border-sky-500 text-white' : 'bg-slate-950 border-slate-700 text-slate-300'
+    `h-11 rounded-xl text-sm font-bold border transition ${
+      activo
+        ? 'bg-sky-600 border-sky-400/70 text-white shadow-md shadow-sky-950/50'
+        : 'bg-slate-950 border-slate-700/80 text-slate-300 hover:border-slate-500'
     }`
 
-  // Datos para los gráficos de Reportes
   const columnas = {
     hoy: ['0h', '3h', '6h', '9h', '12h', '15h', '18h', '21h'],
     semana: ['Lun', 'Mar', 'Mié', 'Jue', 'Vie', 'Sáb', 'Dom'],
@@ -1043,7 +968,7 @@ export default function AdminPortal() {
 
   const selectorRecargas = (
     <div className="space-y-1.5">
-      <p className="text-xs text-slate-300">¿Por cuántas recargas vale?</p>
+      <p className="text-xs font-medium text-slate-300">¿Por cuántas recargas vale?</p>
       <div className="grid grid-cols-6 gap-1.5">
         {[1, 2, 3, 4, 5].map((n) => (
           <button key={n} type="button" onClick={() => setRecargasModal(n)}
@@ -1065,12 +990,12 @@ export default function AdminPortal() {
 
   return (
     <div className="min-h-screen bg-slate-950 text-slate-100 pb-28">
-      <header className="bg-slate-900 border-b border-slate-800 sticky top-0 z-30">
+      <header className="bg-slate-900/90 backdrop-blur-md border-b border-slate-800/80 sticky top-0 z-30">
         <div className="max-w-7xl mx-auto px-4 py-3 flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-3">
-            <img src={LOGO_EMPRESA} alt="Logo empresa" className="h-9 w-auto object-contain rounded-lg bg-white/95 p-1" />
+            <img src={LOGO_EMPRESA} alt="Logo empresa" className="h-9 w-auto object-contain rounded-xl bg-white/95 p-1 shadow-sm" />
             <div>
-              <p className="text-[10px] uppercase tracking-wider text-sky-400 font-bold">
+              <p className="text-[10px] uppercase tracking-widest text-sky-400 font-bold">
                 {esRepartidor ? 'Portal Repartidor' : 'Panel Administrativo'}
               </p>
               <h1 className="text-base sm:text-lg font-extrabold text-white leading-tight">
@@ -1080,21 +1005,20 @@ export default function AdminPortal() {
           </div>
           <div className="flex items-center gap-2">
             <button type="button" onClick={() => { limpiarAvisos(); cargarTodo() }}
-              className="rounded-xl bg-slate-800 hover:bg-slate-700 px-3 py-1.5 text-xs font-semibold text-sky-300 transition">
+              className="rounded-xl bg-slate-800/90 hover:bg-slate-700 border border-slate-700/60 px-3 py-1.5 text-xs font-semibold text-sky-300 transition">
               Recargar
             </button>
-            <Link to="/" className="rounded-xl bg-slate-800 hover:bg-slate-700 px-3 py-1.5 text-xs font-semibold text-slate-200 hidden sm:inline-block">
+            <Link to="/" className="rounded-xl bg-slate-800/90 hover:bg-slate-700 border border-slate-700/60 px-3 py-1.5 text-xs font-semibold text-slate-200 hidden sm:inline-block transition">
               Web
             </Link>
             <button type="button" onClick={handleCerrarSesion}
-              className="rounded-xl bg-red-950 hover:bg-red-900 border border-red-800 px-3 py-1.5 text-xs font-semibold text-red-200 transition">
+              className="rounded-xl bg-red-950/80 hover:bg-red-900 border border-red-800/80 px-3 py-1.5 text-xs font-semibold text-red-200 transition">
               Salir
             </button>
           </div>
         </div>
       </header>
 
-      {/* Avisos flotantes: se ven sin importar el scroll */}
       {(errorMsg || okMsg) && (
         <div className="fixed bottom-24 inset-x-0 z-[60] px-4">
           <button
@@ -1115,15 +1039,15 @@ export default function AdminPortal() {
         {/* ===================== 1. ENTREGAS ===================== */}
         {pestana === 'entregas' && (
           <>
-            <section className="grid grid-cols-3 gap-2">
+            <section className="grid grid-cols-3 gap-2.5">
               {[
                 ['Entregas hoy', entregasHoyCount, 'text-sky-400'],
                 ['Cobrado hoy', `$${cobradoHoy.toFixed(2)}`, 'text-emerald-400'],
                 ['Por cobrar', `$${totalCuentasPorCobrar.toFixed(2)}`, 'text-amber-400'],
               ].map(([titulo, valor, color]) => (
-                <div key={titulo} className="bg-slate-900 border border-slate-800 rounded-2xl p-3">
-                  <p className="text-[11px] text-slate-400">{titulo}</p>
-                  <p className={`text-lg font-extrabold ${color}`}>{valor}</p>
+                <div key={titulo} className="bg-slate-900/90 border border-slate-800/90 rounded-2xl p-3.5 shadow-sm">
+                  <p className="text-[11px] font-medium text-slate-400">{titulo}</p>
+                  <p className={`text-lg sm:text-xl font-extrabold mt-0.5 ${color}`}>{valor}</p>
                 </div>
               ))}
             </section>
@@ -1138,79 +1062,94 @@ export default function AdminPortal() {
                   {busquedaClienteEntrega.trim() && clientesFiltradosEntrega.length === 0 && (
                     <p className="text-xs text-slate-400">No se encontró ningún cliente.</p>
                   )}
-                  {clientesFiltradosEntrega.map((c) => (
-                    <button key={c.id} type="button" onClick={() => agregarALista(c)}
-                      className="w-full flex items-center justify-between gap-3 rounded-xl bg-slate-950 hover:bg-slate-800 px-3 py-2.5 text-left">
-                      <span>
-                        <span className="block text-sm font-semibold text-white">{c.nombres_completos}</span>
-                        <span className="block text-xs text-slate-400">{c.direccion}</span>
-                      </span>
-                      <span className="text-xs font-bold text-sky-400">+ Agregar</span>
-                    </button>
-                  ))}
+                  <div className="space-y-1.5">
+                    {clientesFiltradosEntrega.map((c) => (
+                      <button key={c.id} type="button" onClick={() => agregarALista(c)}
+                        className="w-full flex items-center justify-between gap-3 rounded-xl bg-slate-950/90 border border-slate-800/80 hover:border-sky-500/50 hover:bg-slate-800/80 px-3.5 py-2.5 text-left transition">
+                        <span>
+                          <span className="block text-sm font-semibold text-white">{c.nombres_completos}</span>
+                          <span className="block text-xs text-slate-400">{c.direccion}</span>
+                        </span>
+                        <span className="text-xs font-bold text-sky-400 shrink-0">+ Agregar</span>
+                      </button>
+                    ))}
+                  </div>
                 </div>
 
                 <h2 className="text-lg font-bold text-white">
                   Por entregar ({pendientesEntrega.length})
                 </h2>
                 {pendientesEntrega.length === 0 && vacio('No hay entregas pendientes.')}
-                {pendientesEntrega.map((e) => {
-                  const cli = clientesMap[e.cliente_id]
-                  return (
-                    <button key={e.id} type="button" onClick={() => abrirCobro(e)}
-                      className="w-full flex items-center justify-between gap-3 rounded-2xl bg-slate-900 border border-amber-700/50 hover:border-sky-500 p-4 text-left">
-                      <span>
-                        <span className="block font-bold text-white">
-                          {cli?.nombres_completos || `Cliente #${e.cliente_id}`}
+                <div className="space-y-2.5">
+                  {pendientesEntrega.map((e) => {
+                    const cli = clientesMap[e.cliente_id]
+                    return (
+                      <button key={e.id} type="button" onClick={() => abrirCobro(e)}
+                        className="w-full flex items-center justify-between gap-3 rounded-2xl bg-slate-900/90 border border-amber-600/40 hover:border-sky-500/80 p-4 text-left transition shadow-sm">
+                        <span>
+                          <span className="block font-bold text-white">
+                            {cli?.nombres_completos || `Cliente #${e.cliente_id}`}
+                          </span>
+                          <span className="block text-xs text-slate-400 mt-0.5">
+                            {cli?.direccion} · {cli?.numero_telefonico}
+                          </span>
+                          <span className="block text-[11px] text-slate-500 mt-0.5">
+                            {formatoFechaHora(e.fecha_visita)}
+                          </span>
                         </span>
-                        <span className="block text-xs text-slate-400">
-                          {cli?.direccion} · {cli?.numero_telefonico}
+                        <span className="shrink-0 rounded-xl bg-sky-600/15 border border-sky-500/30 px-3 py-1.5 text-xs font-bold text-sky-300">
+                          Entregar →
                         </span>
-                        <span className="block text-xs text-slate-500">
-                          {formatoFechaHora(e.fecha_visita)}
-                        </span>
-                      </span>
-                      <span className="shrink-0 text-xs font-bold text-sky-400">Entregar →</span>
-                    </button>
-                  )
-                })}
+                      </button>
+                    )
+                  })}
+                </div>
               </div>
 
+              {/* Entregadas hoy: simple, solo lectura, con hora, se limpia cada día */}
               <div className="lg:col-span-5 space-y-3">
                 <div className="flex items-center justify-between">
-                  <h2 className="text-lg font-bold text-white">
-                    {soloEntregasHoy ? 'Entregadas hoy' : 'Historial'}
-                  </h2>
-                  <button type="button" onClick={() => setSoloEntregasHoy((p) => !p)}
-                    className="rounded-xl bg-slate-800 px-3 py-1.5 text-xs font-bold text-sky-300">
-                    {soloEntregasHoy ? 'Ver todas' : 'Solo hoy'}
-                  </button>
+                  <h2 className="text-lg font-bold text-white">Entregadas hoy</h2>
+                  <span className="rounded-full bg-slate-800/80 px-2.5 py-0.5 text-xs font-semibold text-slate-300">
+                    {entregadasHoy.length}
+                  </span>
                 </div>
-                {entregasFiltradasDia.length === 0 && vacio('Todavía no hay entregas.')}
-                {entregasFiltradasDia.map((e) => {
-                  const pagado = obtenerEstadoPagoEntrega(e) === 'pagado'
-                  return (
-                    <button key={e.id} type="button" onClick={() => abrirModalPagoEntrega(e)}
-                      className={`${TARJETA} w-full flex items-center justify-between gap-3 text-left`}>
-                      <span>
-                        <span className="block font-semibold text-white">
-                          {clientesMap[e.cliente_id]?.nombres_completos || `Cliente #${e.cliente_id}`}
-                        </span>
-                        <span className="block text-xs text-slate-400">
-                          {e.botellones_entregados ?? 0} recarga(s) · {formatoFechaHora(e.fecha_visita)}
-                        </span>
-                      </span>
-                      <span className="text-right shrink-0">
-                        <span className="block font-extrabold text-white">
-                          ${Number(e.monto_total || 0).toFixed(2)}
-                        </span>
-                        <span className={`text-xs font-bold ${pagado ? 'text-emerald-400' : 'text-amber-400'}`}>
-                          {pagado ? 'Pagado' : 'Pendiente'}
-                        </span>
-                      </span>
-                    </button>
-                  )
-                })}
+
+                {entregadasHoy.length === 0 ? (
+                  vacio('Todavía no hay entregas hoy.')
+                ) : (
+                  <div className="bg-slate-900/90 border border-slate-800/90 rounded-2xl divide-y divide-slate-800/80 overflow-hidden shadow-sm">
+                    {entregadasHoy.map((e) => {
+                      const pagado = obtenerEstadoPagoEntrega(e) === 'pagado'
+                      return (
+                        <div key={e.id} className="flex items-center justify-between gap-3 px-4 py-3">
+                          <div className="min-w-0">
+                            <p className="text-sm font-semibold text-white truncate">
+                              {clientesMap[e.cliente_id]?.nombres_completos || `Cliente #${e.cliente_id}`}
+                            </p>
+                            <p className="text-xs text-slate-400">
+                              {formatoHora(e.fecha_visita)} · {e.botellones_entregados ?? 0} recarga(s)
+                            </p>
+                          </div>
+                          <div className="text-right shrink-0">
+                            <p className="text-sm font-extrabold text-white">
+                              ${Number(e.monto_total || 0).toFixed(2)}
+                            </p>
+                            <span
+                              className={`inline-block text-[10px] font-bold px-2 py-0.5 rounded-full ${
+                                pagado
+                                  ? 'bg-emerald-950/90 text-emerald-300 border border-emerald-700/60'
+                                  : 'bg-amber-950/90 text-amber-300 border border-amber-700/60'
+                              }`}
+                            >
+                              {pagado ? 'Pagado' : 'Pendiente'}
+                            </span>
+                          </div>
+                        </div>
+                      )
+                    })}
+                  </div>
+                )}
               </div>
             </div>
           </>
@@ -1220,8 +1159,8 @@ export default function AdminPortal() {
         {pestana === 'cobrar' && (
           <>
             <div className={TARJETA}>
-              <p className="text-xs text-slate-400">Total por cobrar</p>
-              <p className="text-3xl font-extrabold text-amber-400">${totalCuentasPorCobrar.toFixed(2)}</p>
+              <p className="text-xs font-medium text-slate-400">Total por cobrar</p>
+              <p className="text-3xl font-extrabold text-amber-400 mt-0.5">${totalCuentasPorCobrar.toFixed(2)}</p>
             </div>
             {clientesDeudores.length === 0
               ? vacio('No hay deudas pendientes.')
@@ -1230,12 +1169,12 @@ export default function AdminPortal() {
                     <div className="min-w-0">
                       <p className="font-bold text-white truncate">{c.nombres_completos}</p>
                       <p className="text-xs text-slate-400">{c.numero_telefonico}</p>
-                      <p className="text-lg font-extrabold text-amber-400">
+                      <p className="text-lg font-extrabold text-amber-400 mt-0.5">
                         ${Number(c.deuda_total || 0).toFixed(2)}
                       </p>
                     </div>
                     <button type="button" onClick={() => { limpiarAvisos(); seleccionarClienteParaAbono(c) }}
-                      className="h-11 px-5 rounded-2xl bg-emerald-600 text-sm font-bold text-white">
+                      className="h-11 px-5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-sm font-bold text-white transition shadow-md shadow-emerald-950/40">
                       Cobrar
                     </button>
                   </div>
@@ -1249,7 +1188,7 @@ export default function AdminPortal() {
             {!mostrarFormCliente ? (
               <button type="button"
                 onClick={() => { limpiarAvisos(); resetearFormularioCliente(); setMostrarFormCliente(true) }}
-                className="w-full sm:w-auto sm:px-8 h-12 rounded-xl bg-sky-600 hover:bg-sky-500 text-sm font-bold text-white">
+                className="w-full sm:w-auto sm:px-8 h-12 rounded-xl bg-sky-600 hover:bg-sky-500 text-sm font-bold text-white transition shadow-md shadow-sky-950/40">
                 + Crear cliente
               </button>
             ) : (
@@ -1259,7 +1198,7 @@ export default function AdminPortal() {
                     {editandoClienteId ? 'Editar cliente' : 'Nuevo cliente'}
                   </h2>
                   <button type="button" onClick={resetearFormularioCliente}
-                    className="h-9 w-9 rounded-full bg-slate-800 text-slate-300" aria-label="Cerrar">
+                    className="h-9 w-9 rounded-full bg-slate-800 hover:bg-slate-700 text-slate-300" aria-label="Cerrar">
                     ✕
                   </button>
                 </div>
@@ -1276,7 +1215,7 @@ export default function AdminPortal() {
                   ['Botellones prestados', saldoEnvasesForm, setSaldoEnvasesForm, { type: 'number', min: 0 }],
                   ['Deuda ($)', deudaClienteForm, setDeudaClienteForm, { type: 'number', min: 0, step: '0.01' }],
                 ].map(([etiqueta, valor, cambiar, props]) => (
-                  <label key={etiqueta} className="block text-xs text-slate-300 space-y-1">
+                  <label key={etiqueta} className="block text-xs font-medium text-slate-300 space-y-1">
                     <span>{etiqueta}</span>
                     <input {...props} value={valor} onChange={(e) => cambiar(e.target.value)} className={CAMPO} />
                   </label>
@@ -1287,7 +1226,7 @@ export default function AdminPortal() {
                   <option value="Inactivo">Inactivo</option>
                 </select>
                 <button type="submit" disabled={guardandoCliente}
-                  className="col-span-full sm:w-auto sm:justify-self-end sm:px-8 h-11 rounded-xl bg-sky-600 text-sm font-bold text-white disabled:opacity-50">
+                  className="col-span-full sm:w-auto sm:justify-self-end sm:px-8 h-11 rounded-xl bg-sky-600 hover:bg-sky-500 text-sm font-bold text-white disabled:opacity-50 transition">
                   {guardandoCliente ? 'Guardando...' : editandoClienteId ? 'Guardar cambios' : 'Guardar cliente'}
                 </button>
               </form>
@@ -1311,59 +1250,59 @@ export default function AdminPortal() {
             )}
 
             <div className="grid sm:grid-cols-[1fr_14rem] gap-3">
-            <input type="search" value={busquedaCliente} onChange={(e) => setBusquedaCliente(e.target.value)}
-              placeholder="Buscar cliente..." className={CAMPO} />
-            <select aria-label="Filtrar clientes" value={filtroCliente}
-              onChange={(e) => setFiltroCliente(e.target.value)} className={CAMPO}>
-              <option value="todos">Todos</option>
-              <option value="con_deuda">Con deuda</option>
-              <option value="al_dia">Al día</option>
-              <option value="activo">Activos</option>
-              <option value="inactivo">Inactivos</option>
-            </select>
+              <input type="search" value={busquedaCliente} onChange={(e) => setBusquedaCliente(e.target.value)}
+                placeholder="Buscar cliente..." className={CAMPO} />
+              <select aria-label="Filtrar clientes" value={filtroCliente}
+                onChange={(e) => setFiltroCliente(e.target.value)} className={CAMPO}>
+                <option value="todos">Todos</option>
+                <option value="con_deuda">Con deuda</option>
+                <option value="al_dia">Al día</option>
+                <option value="activo">Activos</option>
+                <option value="inactivo">Inactivos</option>
+              </select>
             </div>
 
             <div className="grid sm:grid-cols-2 lg:grid-cols-3 gap-3">
-            {clientesFiltrados.map((c) => (
-              <div key={c.id} className={`${TARJETA} space-y-2`}>
-                <div>
-                  <p className="font-bold text-white">{c.nombres_completos}</p>
-                  <p className="text-xs text-slate-400">{c.numero_telefonico} · {c.direccion}</p>
-                  <p className="text-xs">
-                    <span className={Number(c.deuda_total || 0) > 0 ? 'text-amber-400' : 'text-emerald-400'}>
-                      Deuda: ${Number(c.deuda_total || 0).toFixed(2)}
-                    </span>
-                    <span className="text-sky-300"> · Botellones: {c.saldo_envases || 0}</span>
-                  </p>
-                </div>
-                <div className="space-y-1">
-                  <div className="flex justify-between text-xs">
-                    <span className="text-slate-300">
-                      Recargas: <strong>{promoPorCliente[c.id]?.entregasPagadasCiclo || 0}</strong>
-                    </span>
-                    <span className="text-emerald-400">
-                      {promoPorCliente[c.id]?.leTocaSextaGratis
-                        ? '¡Tiene una gratis!'
-                        : `Faltan ${promoPorCliente[c.id]?.faltanParaSexta ?? META_GRATIS} para la gratis`}
-                    </span>
+              {clientesFiltrados.map((c) => (
+                <div key={c.id} className={`${TARJETA} space-y-2.5`}>
+                  <div>
+                    <p className="font-bold text-white">{c.nombres_completos}</p>
+                    <p className="text-xs text-slate-400">{c.numero_telefonico} · {c.direccion}</p>
+                    <p className="text-xs mt-1">
+                      <span className={Number(c.deuda_total || 0) > 0 ? 'text-amber-400 font-semibold' : 'text-emerald-400 font-semibold'}>
+                        Deuda: ${Number(c.deuda_total || 0).toFixed(2)}
+                      </span>
+                      <span className="text-sky-300"> · Botellones: {c.saldo_envases || 0}</span>
+                    </p>
                   </div>
-                  <div className="h-1.5 rounded-full bg-slate-800">
-                    <div className="h-1.5 rounded-full bg-emerald-400"
-                      style={{ width: `${((META_GRATIS - (promoPorCliente[c.id]?.faltanParaSexta ?? META_GRATIS)) / META_GRATIS) * 100}%` }} />
+                  <div className="space-y-1">
+                    <div className="flex justify-between text-xs">
+                      <span className="text-slate-300">
+                        Recargas: <strong>{promoPorCliente[c.id]?.entregasPagadasCiclo || 0}</strong>
+                      </span>
+                      <span className="text-emerald-400 font-medium">
+                        {promoPorCliente[c.id]?.leTocaSextaGratis
+                          ? '¡Tiene una gratis!'
+                          : `Faltan ${promoPorCliente[c.id]?.faltanParaSexta ?? META_GRATIS} para la gratis`}
+                      </span>
+                    </div>
+                    <div className="h-1.5 rounded-full bg-slate-800">
+                      <div className="h-1.5 rounded-full bg-emerald-400 transition-all"
+                        style={{ width: `${((META_GRATIS - (promoPorCliente[c.id]?.faltanParaSexta ?? META_GRATIS)) / META_GRATIS) * 100}%` }} />
+                    </div>
+                  </div>
+                  <div className="grid grid-cols-2 gap-2 pt-1">
+                    <button type="button" onClick={() => empezarEditarCliente(c)}
+                      className="h-10 rounded-xl bg-slate-800 hover:bg-slate-700 text-sm font-bold text-sky-300 transition">
+                      Editar
+                    </button>
+                    <button type="button" onClick={() => handleEliminarCliente(c)}
+                      className="h-10 rounded-xl bg-red-950/80 hover:bg-red-900 border border-red-800/80 text-sm font-bold text-red-200 transition">
+                      Eliminar
+                    </button>
                   </div>
                 </div>
-                <div className="grid grid-cols-2 gap-2">
-                  <button type="button" onClick={() => empezarEditarCliente(c)}
-                    className="h-10 rounded-xl bg-slate-800 text-sm font-bold text-sky-300">
-                    Editar
-                  </button>
-                  <button type="button" onClick={() => handleEliminarCliente(c)}
-                    className="h-10 rounded-xl bg-red-950 border border-red-800 text-sm font-bold text-red-200">
-                    Eliminar
-                  </button>
-                </div>
-              </div>
-            ))}
+              ))}
             </div>
           </>
         )}
@@ -1374,7 +1313,7 @@ export default function AdminPortal() {
             <div className="flex flex-wrap items-center justify-between gap-3">
               <h2 className="text-xl font-extrabold text-white">Reportes</h2>
               {esAdmin && (
-                <div className="flex max-w-full gap-1 overflow-x-auto rounded-full bg-slate-900 p-1">
+                <div className="flex max-w-full gap-1 overflow-x-auto rounded-full bg-slate-900 border border-slate-800 p-1">
                   {PERIODOS.map((p) => (
                     <button key={p.id} type="button" onClick={() => setPeriodoReporte(p.id)}
                       className={`shrink-0 rounded-full px-4 py-1.5 text-xs font-bold transition ${
@@ -1388,7 +1327,7 @@ export default function AdminPortal() {
             </div>
 
             {verPorCobrar ? (
-              <section className="rounded-3xl bg-gradient-to-br from-amber-950/60 to-slate-900 p-5 space-y-4">
+              <section className="rounded-3xl border border-amber-900/50 bg-gradient-to-br from-amber-950/60 to-slate-900 p-5 space-y-4">
                 <div>
                   <p className="text-sm text-amber-200">Pendiente de cobro (no cuenta como ingreso)</p>
                   <p className="text-4xl font-black text-amber-400">${totalCuentasPorCobrar.toFixed(2)}</p>
@@ -1410,7 +1349,7 @@ export default function AdminPortal() {
             ) : (
               <>
                 <div className="grid lg:grid-cols-3 gap-4">
-                  <section className="lg:col-span-2 rounded-3xl bg-gradient-to-br from-sky-950/70 to-slate-900 p-5 space-y-4">
+                  <section className="lg:col-span-2 rounded-3xl border border-sky-900/40 bg-gradient-to-br from-sky-950/70 to-slate-900 p-5 space-y-4">
                     <div className="flex flex-wrap items-end justify-between gap-2">
                       <div>
                         <p className="text-sm text-sky-200">Ingresos cobrados</p>
@@ -1436,7 +1375,7 @@ export default function AdminPortal() {
                     </div>
                   </section>
 
-                  <section className="rounded-3xl bg-slate-900 p-5 space-y-5">
+                  <section className="rounded-3xl bg-slate-900/90 border border-slate-800/90 p-5 space-y-5">
                     <div className="space-y-2">
                       <p className="text-sm font-bold text-white">Forma de pago</p>
                       <div className="flex h-3 overflow-hidden rounded-full bg-slate-800">
@@ -1444,7 +1383,7 @@ export default function AdminPortal() {
                         <div className="bg-violet-400"
                           style={{ width: `${reporte.total > 0 ? 100 - porcentajeEfectivo : 0}%` }} />
                       </div>
-                      <div className="flex justify-between text-xs">
+                      <div className="flex justify-between text-xs font-medium">
                         <span className="text-emerald-300">● Efectivo ${reporte.efectivo.toFixed(2)}</span>
                         <span className="text-violet-300">● Transf. ${reporte.transferencia.toFixed(2)}</span>
                       </div>
@@ -1468,14 +1407,14 @@ export default function AdminPortal() {
                   </section>
                 </div>
 
-                <section className="rounded-3xl bg-slate-900 p-5 space-y-3">
+                <section className="rounded-3xl bg-slate-900/90 border border-slate-800/90 p-5 space-y-3">
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <h3 className="font-bold text-white">Movimientos</h3>
                     <div className="flex flex-wrap gap-2">
                       {esAdmin && (
                         <select aria-label="Cliente" value={filtroClienteReporte}
                           onChange={(e) => setFiltroClienteReporte(e.target.value)}
-                          className="rounded-full bg-slate-800 px-3 py-1.5 text-xs text-white">
+                          className="rounded-full bg-slate-800 border border-slate-700/80 px-3 py-1.5 text-xs text-white">
                           <option value="">Todos los clientes</option>
                           {clientes.map((c) => (
                             <option key={c.id} value={c.id}>{c.nombres_completos}</option>
@@ -1484,7 +1423,7 @@ export default function AdminPortal() {
                       )}
                       <select aria-label="Tipo de cobro" value={filtroTransaccionReporte}
                         onChange={(e) => setFiltroTransaccionReporte(e.target.value)}
-                        className="rounded-full bg-slate-800 px-3 py-1.5 text-xs text-white">
+                        className="rounded-full bg-slate-800 border border-slate-700/80 px-3 py-1.5 text-xs text-white">
                         <option value="todos">Todos los cobros</option>
                         <option value="efectivo">Efectivo</option>
                         <option value="transferencia">Transferencia</option>
@@ -1516,54 +1455,66 @@ export default function AdminPortal() {
         )}
       </main>
 
-      {/* Panel: entregar y cobrar */}
+      {/* Panel: entregar y cobrar (botones diferenciados por color) */}
       {porEntregar && (
-        <div className="fixed inset-0 z-50 bg-black/75 flex items-end sm:items-center justify-center sm:p-4">
+        <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-end sm:items-center justify-center sm:p-4">
           <form onSubmit={handleRegistrarEntregaDia}
-            className="w-full max-w-lg max-h-[90vh] overflow-y-auto rounded-t-3xl sm:rounded-2xl bg-slate-900 border border-slate-700 p-5 space-y-3">
-            <div className="flex items-start justify-between gap-3">
+            className="w-full max-w-lg max-h-[90vh] overflow-y-auto rounded-t-3xl sm:rounded-2xl bg-slate-900 border border-slate-700/80 p-5 space-y-4 shadow-2xl">
+            <div className="flex items-start justify-between gap-3 border-b border-slate-800 pb-3">
               <div>
-                <h3 className="text-lg font-bold text-white">
+                <p className="text-[11px] font-bold uppercase tracking-wider text-sky-400">Registrar entrega</p>
+                <h3 className="text-lg font-extrabold text-white">
                   {clientesMap[porEntregar.cliente_id]?.nombres_completos}
                 </h3>
                 <p className="text-xs text-slate-400">{clientesMap[porEntregar.cliente_id]?.direccion}</p>
               </div>
               <button type="button" onClick={() => setPorEntregar(null)} aria-label="Cerrar"
-                className="h-9 w-9 rounded-full bg-slate-800 text-slate-300">✕</button>
+                className="h-9 w-9 rounded-full bg-slate-800 hover:bg-slate-700 text-slate-300 transition">✕</button>
             </div>
 
-            <label className="block text-xs text-slate-300 space-y-1">
-              <span>Valor ($)</span>
+            <label className="block text-xs font-medium text-slate-300 space-y-1">
+              <span>Valor cobrado ($)</span>
               <input type="number" inputMode="decimal" step="0.01" min={0} placeholder="0.00"
                 value={montoTotalEntrega} onChange={(e) => setMontoTotalEntrega(e.target.value)} className={CAMPO} />
             </label>
 
             {selectorRecargas}
+            {cajaAviso(avisoCobro)}
 
-            <div className="grid grid-cols-2 gap-2">
-              <button type="button" onClick={() => setEstadoPagoInicialEntrega('pagado')}
-                className={boton(estadoPagoInicialEntrega === 'pagado')}>Pagado</button>
-              <button type="button" onClick={() => setEstadoPagoInicialEntrega('pago_pendiente')}
-                className={boton(estadoPagoInicialEntrega === 'pago_pendiente')}>Pendiente</button>
+            {/* Estado del pago */}
+            <div className="space-y-1.5">
+              <p className="text-xs font-medium text-slate-300">Estado del pago</p>
+              <div className="grid grid-cols-2 gap-2.5">
+                <button type="button" onClick={() => setEstadoPagoInicialEntrega('pagado')}
+                  className={btnEstadoPago(estadoPagoInicialEntrega === 'pagado', 'pagado')}>
+                  ✓ Pagado
+                </button>
+                <button type="button" onClick={() => setEstadoPagoInicialEntrega('pago_pendiente')}
+                  className={btnEstadoPago(estadoPagoInicialEntrega === 'pago_pendiente', 'pendiente')}>
+                  ◷ Pendiente
+                </button>
+              </div>
             </div>
+
+            {/* Método de pago */}
             {estadoPagoInicialEntrega === 'pagado' && (
-              <div className="grid grid-cols-2 gap-2">
-                {['efectivo', 'transferencia'].map((m) => (
-                  <button key={m} type="button" onClick={() => setMetodoPagoInicialEntrega(m)}
-                    className={`${boton(metodoPagoInicialEntrega === m)} capitalize`}>{m}</button>
-                ))}
+              <div className="space-y-1.5">
+                <p className="text-xs font-medium text-slate-300">Método de pago</p>
+                <div className="grid grid-cols-2 gap-2.5">
+                  <button type="button" onClick={() => setMetodoPagoInicialEntrega('efectivo')}
+                    className={btnMetodoPago(metodoPagoInicialEntrega === 'efectivo', 'efectivo')}>
+                    Efectivo
+                  </button>
+                  <button type="button" onClick={() => setMetodoPagoInicialEntrega('transferencia')}
+                    className={btnMetodoPago(metodoPagoInicialEntrega === 'transferencia', 'transferencia')}>
+                    Transferencia
+                  </button>
+                </div>
               </div>
             )}
 
-            {promoCobro?.leTocaSextaGratis && (
-              <label className="flex items-center gap-2 text-sm text-emerald-300">
-                <input type="checkbox" checked={aplicarSextaGratis}
-                  onChange={(e) => setAplicarSextaGratis(e.target.checked)} />
-                🎁 Usar su recarga gratis
-              </label>
-            )}
             {promoCobro?.premiosRuletaPendientes.length > 0 && (
-              <label className="flex items-center gap-2 text-sm text-amber-300">
+              <label className="flex items-center gap-2 rounded-xl bg-amber-950/50 border border-amber-700/50 px-3 py-2 text-sm text-amber-200 cursor-pointer">
                 <input type="checkbox" checked={aplicarPremioRuleta}
                   onChange={(e) => setAplicarPremioRuleta(e.target.checked)} />
                 🎁 Usar premio de ruleta
@@ -1575,60 +1526,14 @@ export default function AdminPortal() {
 
             {errorMsg && <p role="alert" className="text-sm text-red-300">{errorMsg}</p>}
 
-            <button type="submit" disabled={guardandoPagoEntrega}
-              className="w-full h-12 rounded-xl bg-sky-600 font-bold text-white disabled:opacity-50">
-              {guardandoPagoEntrega ? 'Guardando...' : 'Confirmar entrega'}
-            </button>
-            <button type="button" onClick={() => quitarDeLista(porEntregar)}
-              className="w-full text-xs font-semibold text-red-300">
-              Quitar de la lista
-            </button>
-          </form>
-        </div>
-      )}
-
-      {/* Panel inferior: pago de entrega */}
-      {entregaSeleccionada && (
-        <div className="fixed inset-0 z-50 bg-black/75 flex items-end sm:items-center justify-center sm:p-4">
-          <form onSubmit={handleGuardarPagoModal}
-            className="w-full max-w-lg max-h-[90vh] overflow-y-auto rounded-t-3xl sm:rounded-2xl bg-slate-900 border border-slate-700 p-5 space-y-3">
-            <div>
-              <p className="text-xs text-sky-400">Entrega #{entregaSeleccionada.id}</p>
-              <h3 className="text-lg font-bold text-white">
-                {clientesMap[entregaSeleccionada.cliente_id]?.nombres_completos ||
-                  `Cliente #${entregaSeleccionada.cliente_id}`}
-              </h3>
-            </div>
-            <div className="grid grid-cols-2 gap-2">
-              <button type="button" onClick={() => setEstadoPagoModal('pago_pendiente')}
-                className={boton(estadoPagoModal === 'pago_pendiente')}>Pendiente</button>
-              <button type="button" onClick={() => setEstadoPagoModal('pagado')}
-                className={boton(estadoPagoModal === 'pagado')}>Pagado</button>
-            </div>
-            {estadoPagoModal === 'pagado' && (
-              <>
-                <label className="block text-xs text-slate-300 space-y-1">
-                  <span>Valor cobrado ($)</span>
-                  <input type="number" inputMode="decimal" step="0.01" min="0" required value={montoPagoModal}
-                    onChange={(e) => setMontoPagoModal(e.target.value)} className={CAMPO} />
-                </label>
-                <div className="grid grid-cols-2 gap-2">
-                  {['efectivo', 'transferencia'].map((m) => (
-                    <button key={m} type="button" onClick={() => setMetodoPagoModal(m)}
-                      className={`${boton(metodoPagoModal === m)} capitalize`}>{m}</button>
-                  ))}
-                </div>
-              </>
-            )}
-            {selectorRecargas}
-            <input type="text" value={observacionPagoModal} onChange={(e) => setObservacionPagoModal(e.target.value)}
-              placeholder="Observación (opcional)" className={CAMPO} />
-            <div className="grid grid-cols-2 gap-2">
-              <button type="button" onClick={() => setEntregaSeleccionada(null)}
-                className="h-12 rounded-2xl bg-slate-800 font-bold text-slate-200">Cancelar</button>
+            <div className="space-y-2 pt-1">
               <button type="submit" disabled={guardandoPagoEntrega}
-                className="h-12 rounded-2xl bg-sky-600 font-bold text-white">
-                {guardandoPagoEntrega ? 'Guardando...' : 'Guardar'}
+                className="w-full h-12 rounded-xl bg-sky-600 hover:bg-sky-500 font-bold text-white shadow-lg shadow-sky-950/50 disabled:opacity-50 transition">
+                {guardandoPagoEntrega ? 'Guardando...' : 'Confirmar entrega'}
+              </button>
+              <button type="button" onClick={() => quitarDeLista(porEntregar)}
+                className="w-full py-1.5 text-xs font-semibold text-red-400 hover:text-red-300 transition">
+                Quitar de la lista
               </button>
             </div>
           </form>
@@ -1637,33 +1542,47 @@ export default function AdminPortal() {
 
       {/* Panel inferior: cobro de deuda */}
       {abonoAbierto && clienteAbono && (
-        <div className="fixed inset-0 z-50 bg-black/75 flex items-end sm:items-center justify-center sm:p-4">
+        <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-end sm:items-center justify-center sm:p-4">
           <form onSubmit={handleRegistrarAbonoDeuda}
-            className="w-full max-w-lg max-h-[90vh] overflow-y-auto rounded-t-3xl sm:rounded-2xl bg-slate-900 border border-slate-700 p-5 space-y-3">
-            <div>
-              <h3 className="text-lg font-bold text-white">{clienteAbono.nombres_completos}</h3>
-              <p className="text-sm text-amber-400">
+            className="w-full max-w-lg max-h-[90vh] overflow-y-auto rounded-t-3xl sm:rounded-2xl bg-slate-900 border border-slate-700/80 p-5 space-y-4 shadow-2xl">
+            <div className="border-b border-slate-800 pb-3">
+              <p className="text-[11px] font-bold uppercase tracking-wider text-emerald-400">Registrar abono</p>
+              <h3 className="text-lg font-extrabold text-white">{clienteAbono.nombres_completos}</h3>
+              <p className="text-sm font-semibold text-amber-400">
                 Debe ${Number(clienteAbono.deuda_total || 0).toFixed(2)}
               </p>
             </div>
-            <label className="block text-xs text-slate-300 space-y-1">
+
+            <label className="block text-xs font-medium text-slate-300 space-y-1">
               <span>Valor que paga ($)</span>
               <input type="number" inputMode="decimal" step="0.01" min="0" required value={montoAbono}
                 onChange={(e) => setMontoAbono(e.target.value)} className={CAMPO} />
             </label>
-            <div className="grid grid-cols-2 gap-2">
-              {['efectivo', 'transferencia'].map((m) => (
-                <button key={m} type="button" onClick={() => setMetodoAbono(m)}
-                  className={`${boton(metodoAbono === m)} capitalize`}>{m}</button>
-              ))}
+
+            <div className="space-y-1.5">
+              <p className="text-xs font-medium text-slate-300">Método de pago</p>
+              <div className="grid grid-cols-2 gap-2.5">
+                <button type="button" onClick={() => setMetodoAbono('efectivo')}
+                  className={btnMetodoPago(metodoAbono === 'efectivo', 'efectivo')}>
+                  Efectivo
+                </button>
+                <button type="button" onClick={() => setMetodoAbono('transferencia')}
+                  className={btnMetodoPago(metodoAbono === 'transferencia', 'transferencia')}>
+                  Transferencia
+                </button>
+              </div>
             </div>
+
             <input type="text" value={obsAbono} onChange={(e) => setObsAbono(e.target.value)}
               placeholder="Nota (reemplaza la referencia del cliente)" className={CAMPO} />
-            <div className="grid grid-cols-2 gap-2">
+
+            <div className="grid grid-cols-2 gap-2.5 pt-1">
               <button type="button" onClick={() => setAbonoAbierto(false)}
-                className="h-12 rounded-2xl bg-slate-800 font-bold text-slate-200">Cancelar</button>
+                className="h-12 rounded-xl bg-slate-800 hover:bg-slate-700 font-bold text-slate-200 transition">
+                Cancelar
+              </button>
               <button type="submit" disabled={guardandoAbono}
-                className="h-12 rounded-2xl bg-emerald-600 font-bold text-white">
+                className="h-12 rounded-xl bg-emerald-600 hover:bg-emerald-500 font-bold text-white transition shadow-lg shadow-emerald-950/50">
                 {guardandoAbono ? 'Guardando...' : 'Registrar cobro'}
               </button>
             </div>
@@ -1672,7 +1591,7 @@ export default function AdminPortal() {
       )}
 
       <nav aria-label="Navegación principal"
-        className="fixed bottom-0 inset-x-0 z-40 bg-slate-900/95 backdrop-blur border-t border-slate-800">
+        className="fixed bottom-0 inset-x-0 z-40 bg-slate-900/95 backdrop-blur-md border-t border-slate-800/90">
         <div className="max-w-3xl mx-auto px-2 py-2 flex items-center justify-around">
           {tabsNavegacion.map((tab) => {
             const activo = pestana === tab.id
@@ -1681,7 +1600,7 @@ export default function AdminPortal() {
               <button key={tab.id} type="button"
                 onClick={() => { limpiarAvisos(); setPestana(tab.id) }}
                 className={`relative flex flex-col items-center gap-1 px-4 py-1.5 rounded-xl transition ${
-                  activo ? 'text-sky-400 bg-sky-950/60' : 'text-slate-400 hover:text-slate-200'
+                  activo ? 'text-sky-400 bg-sky-950/70' : 'text-slate-400 hover:text-slate-200'
                 }`}>
                 <Icono className="w-5 h-5" />
                 <span className="text-[11px] font-bold">{tab.label}</span>
