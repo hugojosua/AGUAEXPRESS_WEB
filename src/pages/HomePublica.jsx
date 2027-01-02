@@ -18,27 +18,31 @@ const LOGO_EMPRESA = '/images/logo.png' // Cambia el nombre si tu archivo se lla
 const PRODUCTOS_DESTACADOS = [
   {
     id: 'botellon-llave',
-    titulo: 'Botellón con Llave',
+    titulo: 'Botellón con Llave   ',
     descripcion: 'Botellón de agua purificada con llave dispensadora práctica para uso diario en hogar u oficina.',
     imagen: '/images/BOTELLONLLAVE.webp',
+    precio: 12.0,
   },
   {
     id: 'caballete',
-    titulo: 'Caballete para Botellón',
+    titulo: 'Caballete y valvula para Botellón   ',
     descripcion: 'Soporte resistente y estable para sostener tu botellón y servir agua de forma cómoda y segura.',
     imagen: '/images/CABALLETE.webp',
+    precio: 15.00,
   },
   {
     id: 'dispensador',
-    titulo: 'Dispensador de Agua',
+    titulo: 'Dispensador de Agua   ',
     descripcion: 'Equipo dispensador funcional para mantener agua fresca y lista para servir en cualquier espacio.',
     imagen: '/images/DISPENSADOR.webp',
+    precio: 6.25,
   },
   {
     id: 'llaves',
-    titulo: 'Llaves de Repuesto',
+    titulo: 'Llaves de Repuesto  ',
     descripcion: 'Llaves de repuesto compatibles para botellones y dispensadores, ideales para mantenimiento rápido.',
     imagen: '/images/LLAVES.webp',
+    precio: 2.50,
   },
 ]
 
@@ -350,7 +354,7 @@ export default function HomePublica() {
                   <span className="text-xl font-extrabold">.00</span>
                 </div>
                 <p className="text-xs font-bold text-slate-400 uppercase tracking-wider mt-2">
-                  4 botellones / mes · $2.50 c/u
+                  4 botellones / mes · $2.25 c/u
                 </p>
 
                 <ul className="mt-7 space-y-3.5 text-sm text-slate-700 border-t border-sky-100 pt-6 text-left max-w-xs mx-auto">
@@ -397,11 +401,11 @@ export default function HomePublica() {
                 <h3 className="text-2xl font-extrabold text-slate-900">Familiar</h3>
                 <div className="mt-5 text-sky-600 font-black leading-none">
                   <span className="text-2xl align-top mr-0.5">$</span>
-                  <span className="text-6xl">12</span>
+                  <span className="text-6xl">17</span>
                   <span className="text-xl font-extrabold">.50</span>
                 </div>
                 <p className="text-xs font-bold text-slate-500 uppercase tracking-wider mt-2">
-                  6 botellones / mes · ~$2.08 c/u
+                  8 botellones / mes · ~$2,12 c/u
                 </p>
 
                 <ul className="mt-7 space-y-3.5 text-sm text-slate-700 border-t border-sky-200/80 pt-6 text-left max-w-xs mx-auto">
@@ -409,7 +413,7 @@ export default function HomePublica() {
                     <span className="inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-sky-500 text-white text-xs font-black">
                       SI
                     </span>
-                    <span>6 botellones (5 pagados + 6.a gratis)</span>
+                    <span>8 botellones</span>
                   </li>
                   <li className="flex items-center gap-2.5 font-semibold text-slate-900">
                     <span className="inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-sky-500 text-white text-xs font-black">
@@ -421,7 +425,7 @@ export default function HomePublica() {
                     <span className="inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-sky-500 text-white text-xs font-black">
                       SI
                     </span>
-                    <span>Opcion de percha para botellones</span>
+                    <span>Limpieza profunda de dispensadores</span>
                   </li>
                 </ul>
               </div>
@@ -466,7 +470,7 @@ export default function HomePublica() {
                     <span className="inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-sky-100 text-sky-700 text-xs font-black">
                       SI
                     </span>
-                    <span>Facilidades en dispensador o percha</span>
+                    <span>Limpieza profunda de dispensadores 2x (mes)</span>
                   </li>
                 </ul>
               </div>

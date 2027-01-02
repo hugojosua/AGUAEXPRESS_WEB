@@ -291,7 +291,7 @@ export default function AdminPortal() {
   const esAdmin = !esRepartidor
 
   useEffect(() => {
-    if (esRepartidor && pestana === 'clientes') {
+    if (esRepartidor && (pestana === 'clientes' || pestana === 'reportes')) {
       setPestana('entregas')
     }
   }, [esRepartidor, pestana])
@@ -1307,8 +1307,8 @@ export default function AdminPortal() {
           </>
         )}
 
-        {/* ===================== 4. REPORTES ===================== */}
-        {pestana === 'reportes' && (
+        {/* ===================== 4. REPORTES (SOLO ADMIN) ===================== */}
+        {pestana === 'reportes' && esAdmin && (
           <>
             <div className="flex flex-wrap items-center justify-between gap-3">
               <h2 className="text-xl font-extrabold text-white">Reportes</h2>

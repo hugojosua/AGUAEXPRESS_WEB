@@ -4,7 +4,7 @@ import { supabase } from '../lib/supabase'
 
 const LOGO_EMPRESA = '/images/logo.png'
 // CAMBIA ESTE NÚMERO: código de país + número, sin "+", sin espacios y sin el 0 inicial
-const WHATSAPP_EMPRESA = '593999999999'
+const WHATSAPP_EMPRESA = '593963886928'
 
 export default function Login() {
   const navigate = useNavigate()
